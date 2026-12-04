@@ -1,0 +1,1891 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000">
+<title>Flight Radar</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Montserrat:wght@600;700&display=swap" rel="stylesheet">
+<style>
+  :root { --fg: #39ff7a; --fg-rgb: 57,255,122; --bg: #050806; --alert: #ff3b3b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+    font-family: "Share Tech Mono", ui-monospace, Menlo, Consolas, monospace; }
+  body.idle { cursor: none; }
+  .muted { color: rgba(var(--fg-rgb), .55); }
+  #wrap { display: flex; height: 100%; width: 100%; }
+  #scope { flex: 1; position: relative; min-width: 0; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  html, body { height: 100dvh; }
+  button, select, input, label { touch-action: manipulation; }
+  #panel { width: clamp(280px, 24vw, 420px); padding: 18px 18px 12px; background: rgba(var(--fg-rgb), .035);
+    border-left: 1px solid rgba(var(--fg-rgb), .25); display: flex; flex-direction: column; gap: 14px; overflow: hidden;
+    font-size: clamp(13px, 1vw, 18px); }
+  @media (max-aspect-ratio: 1/1) {
+    #wrap { flex-direction: column; }
+    #scope { flex: none; height: min(calc(100vw + 30px), 62dvh); }
+    #panel { width: 100%; flex: 1; height: auto; min-height: 0; border-left: 0; border-top: 1px solid rgba(var(--fg-rgb), .25); padding: 10px 14px;
+      overflow-y: auto; gap: 10px; font-size: 14px; }
+    #list { flex: none; overflow: visible; }
+    .card { min-height: 0; }
+    .ctrls { position: sticky; bottom: -10px; background: var(--bg); padding: 6px 0; }
+    .ctrls button { padding: 8px 12px; }
+    /* settings take the whole screen on a phone */
+    body.settings #panel { position: fixed; inset: 0; height: 100dvh; z-index: 20; background: var(--bg); border: 0; }
+    #status { font-size: 11px; bottom: 4px; left: 8px; }
+  }
+  body.kiosk #panel { display: none; }
+  /* wall display: scope only, circle as big as the screen allows */
+  body.wall:not(.info) #panel, body.wall #status { display: none; }
+  body.wall #scope { flex: 1; height: 100%; }
+  /* wall with the info panel: details on top, radar flush with the bottom edge (for a printed cover) */
+  body.wall.info #wrap { flex-direction: column-reverse; }
+  body.wall.info.below #wrap { flex-direction: column; }  /* radar flush with the top edge, info at the bottom */
+  body.wall.info #scope { flex: none; height: min(100vw, 78dvh); }
+  body.wall.info #panel { width: 100%; flex: 1; min-height: 0; border-left: 0; border-bottom: 1px solid rgba(var(--fg-rgb), .25);
+    font-size: clamp(14px, min(2.6vw, 3.2vh), 30px); padding: 2.2vh 4vw 1vh; }
+  body.wall.info.below #panel { padding: 0 4vw 2vh; }
+  /* night dimming: one dark layer over the whole screen (radar, gap and info box dim evenly) */
+  #nightShade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 40; }
+  body.wall.info .ctrls, body.wall.info #settings, body.wall.info #list { display: none; }
+  /* thin info box: only as tall as its contents, details in two columns, empty gap down to the radar */
+  body.wall.info #wrap { justify-content: space-between; }
+  body.wall.info #panel { flex: none; background: none; border: 0; gap: .5em; font-size: clamp(13px, min(2.4vw, 3vh), 28px); padding: 2vh 4vw 0; }
+  body.wall.info .card { min-height: 0; height: var(--card-h, 12em); overflow: hidden; padding: .6em .9em; }
+  body.wall.info .card > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* tap a plane on the wall: small menu, then the flight panel inside the radar circle */
+  .zoombtns { position: fixed; z-index: 44; display: none; align-items: center; gap: .45em; font-size: clamp(14px, 2.4vw, 26px); }
+  body.wall.info .zoombtns { display: flex; }
+  .zoombtns button { width: 2.1em; height: 2.1em; padding: 0; font-size: 1.1em; border-radius: 8px; background: rgba(4, 10, 8, .85); }
+  body.wall.info #detail h2 .stopTrack { margin-right: var(--zoomgap, 0); }
+  /* console faceplate: the canvas covers the screen and draws the scope in the porthole; the info strip fills the slot */
+  body.wall.frame, body.wall.frame #wrap { background: #000; }
+  body.wall.frame #wrap { display: block; }
+  /* the scope layer stops where the slot starts and sits above it, so its buttons (zoom, tap menu) over the info box stay tappable */
+  body.wall.frame #scope { position: fixed; left: 0; top: 0; width: 100vw; height: var(--fs_y); z-index: 2; }
+  body.wall.frame #panel { z-index: 1; }
+  body.wall.frame #panel { position: fixed; left: var(--fs_x); top: var(--fs_y); width: var(--fs_w); height: var(--fs_h);
+    padding: 1.2vh 2.5vw; justify-content: flex-start; overflow: hidden; font-size: clamp(13px, min(2.4vw, 1.6vh), 28px); }
+  body.wall.frame .card { height: auto; flex: 1; }
+  body.wall.frame.guides #panel { outline: 3px dashed #ff3b3b; outline-offset: -3px; }
+  .zoombtns span { min-width: 3.2em; text-align: center; color: rgba(var(--fg-rgb), .8); font-size: .85em; }
+  .tapmenu { position: fixed; z-index: 45; display: none; gap: .5em; padding: .45em; border-radius: 10px;
+    background: rgba(4, 10, 8, .92); border: 1px solid rgba(var(--fg-rgb), .6); box-shadow: 0 6px 24px rgba(0,0,0,.6); font-size: clamp(14px, 2.4vw, 26px); }
+  .tapmenu.open { display: flex; }
+  .tapmenu button { padding: .55em .9em; font-size: .9em; }
+  .fdov { position: absolute; z-index: 20; display: none; padding: .8em .9em .7em; border-radius: 16px; background: rgba(5, 11, 9, .95);
+    border: 1px solid rgba(var(--fg-rgb), .7); box-shadow: 0 8px 40px rgba(0,0,0,.7); }
+  .fdov.open { display: flex; }
+  /* fills the radar circle: one centred column that stays inside the round edge */
+  .fdov { border-radius: 50%; flex-direction: column; align-items: center; justify-content: center; padding: 0; overflow: hidden;
+    background: radial-gradient(circle, rgba(6, 13, 10, .97) 60%, rgba(5, 11, 9, .94)); }
+  .fdov .fdov-body { width: 84%; }
+  .fdov .fd { grid-template-columns: minmax(0, 1fr); text-align: center; gap: .4em; }
+  .fdov .fd-photo { width: 52%; height: 5.4em; justify-self: center; border-radius: 10px; }
+  .fdov .fd-id { align-items: center; }
+  .fdov .fd-cs { font-size: 1.6em; }
+  .fdov .fd-map { height: 4.6em; }
+  .fdov .fd { gap: .25em; }
+  .fdov .fd-id { gap: 0; }
+  .fdov .fd-id > div:nth-child(n+3) { font-size: .85em; }
+  .fdov .fd-eta, .fdov .fd-stats { font-size: .85em; }
+  .fdov .fd-stats { white-space: normal; padding: 0 8%; line-height: 1.25; }
+  .fdov .fdov-btns { margin-top: .35em; }
+  .fdov .fdov-btns button { font-size: .7em; }
+  .fdov .fd-route { font-size: 1.15em; }
+  .fdov-btns { display: flex; justify-content: center; gap: .8em; margin-top: .55em; }
+  .fdov-btns button { padding: .45em 1.2em; font-size: .85em; letter-spacing: .1em; }
+  /* flight card: photo + identity, route, route map, time remaining, stats */
+  body.wall.info .card:has(.fd) { height: auto; }
+  .fd { display: grid; grid-template-columns: 38% minmax(0, 1fr); gap: .35em .9em; white-space: normal !important; }
+  .fd > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fd-photo { position: relative; height: 6.4em; border: 1px solid rgba(var(--fg-rgb), .35); background: #08130d center / cover no-repeat; }
+  .fd-photo .np { display: flex; height: 100%; align-items: center; justify-content: center; font-size: 2.4em; opacity: .3; }
+  .fd-photo .cr { position: absolute; left: 0; right: 0; bottom: 0; font-size: .5em; padding: 1px 5px; background: rgba(0,0,0,.6); color: #ddd;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fd-id { display: flex; flex-direction: column; justify-content: center; gap: .1em; }
+  .fd-id > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .fd-cs { font-size: 1.5em; letter-spacing: .06em; }
+  .fd-route, .fd-map, .fd-eta, .fd-stats { grid-column: 1 / -1; }
+  .fd-route { font-size: 1.05em; text-align: center; }
+  .fd-map { position: static; inset: auto; display: block; width: 100%; height: 6.4em; border: 1px solid rgba(var(--fg-rgb), .6); border-radius: 4px; }
+  .fd-eta { text-align: center; }
+  .fd-stats { text-align: center; color: rgba(var(--fg-rgb), .75); font-size: .9em; }
+  body.wall.info .card h2 { font-size: 1.5em; margin: 0; }
+  body.wall.info .card .route { margin-bottom: .35em; }
+  body.wall.info .card .grid { grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 1px 14px; }
+  body.wall.info .card .grid > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  body.wall { cursor: none; }
+  body.notouch canvas { pointer-events: none; }
+  .hdr { display: flex; justify-content: space-between; align-items: baseline; letter-spacing: .08em; }
+  .hdr .clock { font-size: 1.6em; }
+  .card { border: 1px solid rgba(var(--fg-rgb), .3); padding: 12px; min-height: 9em; }
+  .card h2 { margin: 0 0 4px; font-size: 1.7em; font-weight: normal; letter-spacing: .06em; }
+  .card .route { font-size: 1.15em; margin-bottom: 8px; }
+  .grid { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; }
+  .grid > span:nth-child(odd) { color: rgba(var(--fg-rgb), .55); }
+  #list { flex: 1; overflow: hidden; min-height: 0; }
+  #list table { width: 100%; border-collapse: collapse; }
+  #list td { padding: 3px 4px; white-space: nowrap; cursor: pointer; }
+  #list td.r { text-align: right; }
+  #list tr:hover td, #list tr.sel td { background: rgba(var(--fg-rgb), .14); }
+  #list tr.alert td { color: var(--alert); }
+  .ctrls { display: flex; gap: 6px; flex-wrap: wrap; }
+  button, select { font: inherit; font-size: .9em; color: var(--fg); background: transparent; border: 1px solid rgba(var(--fg-rgb), .4);
+    padding: 4px 9px; cursor: pointer; letter-spacing: .05em; }
+  select option { background: #111; }
+  .row select { max-width: 210px; min-width: 0; text-overflow: ellipsis; }
+  button:hover, button.on { background: rgba(var(--fg-rgb), .18); }
+  #status { position: absolute; left: 14px; bottom: 10px; font-size: 13px; color: rgba(var(--fg-rgb), .5); pointer-events: none; }
+  #status.err { color: var(--alert); }
+  /* settings */
+  #settings { display: none; flex: 1; overflow-y: auto; min-height: 0; padding-right: 4px; }
+  body.settings #settings { display: block; }
+  body.settings #detail, body.settings #list { display: none; }
+  #settings h3 { margin: 14px 0 6px; font-weight: normal; font-size: .95em; letter-spacing: .12em; color: rgba(var(--fg-rgb), .55); }
+  #settings h3:first-child { margin-top: 0; }
+  .ehead { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; letter-spacing: .1em; }
+  .etabs { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; margin-bottom: 6px; position: sticky; top: 0; z-index: 2; background: var(--bg); padding-bottom: 4px; }
+  .etabs button { padding: .55em 0; letter-spacing: .04em; opacity: .6; font-size: .9em; }
+  .seg { display: flex; gap: 4px; justify-content: flex-end; } .seg button { min-width: 4em; opacity: .6; } .seg button.on { opacity: 1; border-color: var(--fg); background: rgba(var(--fg-rgb), .12); }
+  .row.nud { grid-template-columns: 1fr auto 6em auto; } .row.nud button { width: 2.6em; height: 2.2em; padding: 0; font-size: 1.1em; } .row.nud .val { text-align: center; }
+  .etabs button.on { opacity: 1; border-color: var(--fg); background: rgba(var(--fg-rgb), .12); }
+  .hint { font-size: .85em; margin: 2px 0 4px; }
+  details.grp { border-top: 1px solid rgba(var(--fg-rgb), .15); padding: 2px 0; }
+  details.grp summary { cursor: pointer; padding: 9px 0; letter-spacing: .12em; font-size: .95em; color: rgba(var(--fg-rgb), .7); list-style: none; }
+  details.grp summary::-webkit-details-marker { display: none; }
+  details.grp summary::before { content: "▸ "; } details.grp[open] summary::before { content: "▾ "; }
+  .row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 8px; padding: 3px 0; }
+  .row label { cursor: pointer; }
+  .row .mod { color: rgba(var(--fg-rgb), .55); }
+  .row button.rs { padding: 0 6px; font-size: .8em; visibility: hidden; }
+  .row.custom button.rs { visibility: visible; }
+  input[type=color] { width: 44px; height: 22px; border: 1px solid rgba(var(--fg-rgb), .4); background: none; padding: 0; cursor: pointer; }
+  input[type=range] { width: 110px; accent-color: var(--fg); }
+  input[type=checkbox] { accent-color: var(--fg); width: 16px; height: 16px; }
+  .val { min-width: 3.4em; text-align: right; }
+  .toggles { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+  .toggles label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .preview { height: 14px; border: 1px solid rgba(var(--fg-rgb), .25); margin: 4px 0; }
+  kbd { font: inherit; color: rgba(var(--fg-rgb), .55); }
+  .sw { width: 44px; height: 22px; padding: 0; border: 1px solid rgba(var(--fg-rgb), .45); }
+  .sync { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .sync .note { font-size: .85em; }
+  #locQ { font: inherit; color: var(--fg); background: transparent; border: 1px solid rgba(var(--fg-rgb), .4); padding: 4px 8px; }
+  #locRes button { display: block; width: 100%; text-align: left; margin-top: 4px; white-space: normal; line-height: 1.3; }
+  #locRes .sub { display: block; font-size: .8em; color: rgba(var(--fg-rgb), .55); }
+  #picker { position: fixed; z-index: 50; width: 224px; padding: 10px; background: #0d0f0e; border: 1px solid rgba(var(--fg-rgb), .45);
+    box-shadow: 0 8px 30px rgba(0,0,0,.6); display: none; font-size: 13px; }
+  #picker.open { display: block; }
+  #picker canvas { position: static; display: block; width: 204px; cursor: crosshair; touch-action: none; }
+  #pkSV { height: 140px; } #pkHue { height: 14px; margin-top: 8px; }
+  #picker .pkrow { display: flex; gap: 6px; margin-top: 8px; align-items: center; }
+  #picker input[type=text] { font: inherit; width: 90px; color: var(--fg); background: transparent; border: 1px solid rgba(var(--fg-rgb), .4); padding: 3px 6px; }
+  #pkPrev { width: 28px; height: 24px; border: 1px solid rgba(var(--fg-rgb), .4); }
+</style>
+</head>
+<body>
+<div id="nightShade"></div>
+<div id="picker"><canvas id="pkSV" width="204" height="140"></canvas><canvas id="pkHue" width="204" height="14"></canvas>
+  <div class="pkrow"><span id="pkPrev"></span><input type="text" id="pkHex" maxlength="7" spellcheck="false"><button id="pkDone">DONE</button></div></div>
+<div id="wrap">
+  <div id="scope"><canvas id="c"></canvas><div id="status">CONNECTING…</div>
+    <div id="zoomBtns" class="zoombtns"><button data-z="1" title="Zoom out">−</button><span id="zLbl"></span><button data-z="-1" title="Zoom in">+</button></div>
+    <div id="tapMenu" class="tapmenu"><button data-act="info">FLIGHT INFO</button><button data-act="track">TRACK</button></div>
+    <div id="fdOv" class="fdov"><div class="fdov-body"></div><div class="fdov-btns"><button data-act="track">TRACK</button><button data-act="close">CLOSE</button></div></div>
+  </div>
+  <aside id="panel">
+    <div class="hdr"><span class="clock" id="clock">--:--:--</span><span class="muted" id="count">0 TGT</span></div>
+    <div class="card" id="detail"><span class="muted">NO TARGETS</span></div>
+    <div id="list"><table id="tbl"></table></div>
+    <div id="settings"></div>
+    <div class="ctrls">
+      <button id="rminus" title="Zoom out (-)">−</button>
+      <button id="rlabel" disabled>25 NM</button>
+      <button id="rplus" title="Zoom in (+)">+</button>
+      <button id="bset" title="Settings & colours (C)">SETTINGS</button>
+      <button id="bfs" title="Fullscreen (F)">FULL</button>
+    </div>
+  </aside>
+</div>
+<script>
+(() => {
+  const RANGES = [3, 6, 9, 12, 15, 30, 45, 60];  // zoom snaps to these; the two inner rings (thirds) stay round numbers
+  const SWEEP_S = 4;
+  const ALERT = [255, 59, 59];
+
+  // ---------- colours ----------
+  const hexRgb = h => { h = h.replace("#", ""); if (h.length === 3) h = [...h].map(c => c + c).join(""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)); };
+  const rgbHex = c => "#" + c.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const preset = (base, kw = {}) => {
+    const b = hexRgb(base);
+    return Object.assign({
+      wake_front: base, wake_back: rgbHex(b.map(v => v * .55)), wake_opacity: 22, wake_length: 100,
+      sweep: base, fill: base, fill_opacity: 10, grid: base, aircraft: base, arrow: base,
+      trail_new: base, trail_old: rgbHex(b.map(v => v * .6)), text: base,
+      map: rgbHex(b.map(v => v * .3 + 150 * .7)), map_level: 40, tiles_tint: "#3aa6c4", tiles_level: 75, arrow_len: 100, tiles_detail: 2, road_level: 1, tiles_tint_amt: 100, grid_level: 5, plane_size: 100, label_size: 100, zoom_scale: 0, label: rgbHex(b.map(v => v + (255 - v) * .45)),
+    }, kw);
+  };
+  const THEMES = {
+    green: preset("#39ff7a"), amber: preset("#ffb000"), blue: preset("#4fd2ff"),
+    white: preset("#e6edf3", { wake_back: "#3a4552", trail_old: "#56606b" }),
+    sunset: preset("#ffb36b", { wake_front: "#ffd166", wake_back: "#ef476f", wake_opacity: 30, sweep: "#ffe29a", fill: "#ef476f",
+      fill_opacity: 8, grid: "#ff8c61", aircraft: "#ffe8a3", arrow: "#ffd166", trail_new: "#ffd166", trail_old: "#ef476f", text: "#ffc38a", map: "#c98bff" }),
+    aurora: preset("#7cffcb", { wake_front: "#7cffcb", wake_back: "#8a5cff", wake_opacity: 30, sweep: "#c8fff0", fill: "#6a4cff",
+      fill_opacity: 9, grid: "#5ad1c8", aircraft: "#e0fff6", arrow: "#7cffcb", trail_new: "#7cffcb", trail_old: "#8a5cff", text: "#a9f5e0", map: "#7f9cff" }),
+  };
+  const FIELDS = [
+    ["Sweep", [["wake_front", "Wake front", "color"], ["wake_back", "Wake back", "color"], ["wake_opacity", "Wake opacity", "pct"],
+               ["wake_length", "Wake length", "deg"], ["sweep", "Sweep line", "color"]]],
+    ["Scope", [["fill", "Background", "color"], ["fill_opacity", "Bg opacity", "pct"], ["grid", "Rings & grid", "color"], ["grid_level", "Rings & lines strength", "pct"]]],
+    ["Aircraft", [["aircraft", "Aircraft dots", "color"], ["label", "Aircraft labels", "color"], ["arrow", "Heading arrow", "color"], ["arrow_len", "Arrow length", "len"], ["plane_size", "Aircraft size", "size"], ["label_size", "Label size", "size"], ["zoom_scale", "Grow & shrink with zoom", "zs"], ["trail_new", "Trail (new)", "color"], ["trail_old", "Trail (old)", "color"]]],
+    ["Map & text", [["tiles_tint", "Background map tint", "color"], ["tiles_tint_amt", "Background map tint strength", "pct"], ["tiles_level", "Background map brightness", "pct"],
+                    ["tiles_detail", "Background map detail", "simp"],
+                    ["road_level", "Road lines", "roads"], ["map", "Road line colour", "color"], ["map_level", "Road brightness", "pct"], ["text", "Panel text", "color"]]],
+  ];
+  // slider kinds: [min, max, step, how to show the value]
+  const SLIDERS = { pct: [0, 100, 1, v => v + "%"], deg: [10, 360, 5, v => v + "°"], len: [20, 300, 10, v => v + "%"], size: [30, 300, 5, v => v + "%"], zs: [0, 100, 5, v => v ? v + "%" : "off"],
+    simp: [0, 3, 1, v => ["every street", "fewer streets", "big roads", "minimal"][v] || v], roads: [1, 4, 1, v => ["", "highways only", "+ main roads", "+ secondary roads", "+ local roads"][v] || v] };
+  const KIND = {};
+  for (const [, fields] of FIELDS) for (const [k, , kind] of fields) KIND[k] = kind;
+  const TOGGLES = [["arrows", "Heading arrows", "v"], ["trails", "Trails", "h"], ["map", "Map roads", "m"], ["names", "Place names", "M"],
+                   ["labels", "Aircraft labels", "l"], ["fill", "Background fill", "g"], ["paint", "Sweep paint (real radar)", "r"], ["sweep", "Radar sweep", "w"]];
+
+  // ---------- options (per browser; URL params override) ----------
+  const qs = new URLSearchParams(location.search);
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem("radar." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+    set(k, v) { try { localStorage.setItem("radar." + k, JSON.stringify(v)); } catch {} },
+  };
+  const opt = {
+    range: +(qs.get("range") || store.get("range", 25)),
+    theme: qs.get("theme") || store.get("theme", "green"),
+    colors: store.get("colors", {}),
+  };
+  const DEF = { arrows: true, trails: false, map: true, names: true, labels: true, fill: true, paint: false, sweep: true };
+  let painted = new Map(), prevSweep = null;  // sweep-paint mode: hex -> {x, y, a} from the last sweep pass
+  for (const k in DEF) opt[k] = qs.has(k) ? qs.get(k) !== "0" : store.get(k, DEF[k]);
+  if (!THEMES[opt.theme]) opt.theme = "green";
+  opt.style = qs.get("style") || store.get("style", "classic");
+  if (!["classic", "clear"].includes(opt.style)) opt.style = "classic";
+  const TILES = ["off", "radar", "water", "dark", "light", "satellite", "carto-dark", "carto-light", "carto-voyager", "vfr"];
+  const TILE_NAMES = { off: "off", radar: "radar blue (FlightScnr)", water: "water only", dark: "dark grey (Esri)", light: "light grey (Esri)", satellite: "satellite (Esri)",
+    "carto-dark": "CARTO Dark Matter", "carto-light": "CARTO Positron", "carto-voyager": "CARTO Voyager", vfr: "FAA VFR sectional" };
+  const TILE_CREDIT = { dark: "Esri, HERE, Garmin, © OpenStreetMap", light: "Esri, HERE, Garmin, © OpenStreetMap",
+    satellite: "Esri, Maxar, Earthstar Geographics", "carto-dark": "© OpenStreetMap © CARTO", "carto-light": "© OpenStreetMap © CARTO",
+    "carto-voyager": "© OpenStreetMap © CARTO", vfr: "FAA VFR sectional" };
+  opt.tiles = qs.get("tiles") || store.get("tiles", "dark");
+  opt.units = qs.get("units") || store.get("units", "aviation");
+  if (!["aviation", "metric"].includes(opt.units)) opt.units = "aviation";
+  if (!TILES.includes(opt.tiles)) opt.tiles = "dark";
+  if (qs.has("kiosk")) document.body.classList.add("kiosk");
+  // ---------- wall display mode (?wall=1): full-height circle, low power, no touch, night dimming ----------
+  const WALL = (qs.has("wall") && qs.get("wall") !== "0") || /\/wall\/?$/.test(location.pathname);
+  // /walls: this page becomes the editor for one wall display; it previews exactly what the wall shows
+  // the front page (and /walls) is the wall editor; /radar is the full radar with the flight list
+  const EDIT = !WALL && !/\/radar\/?$/.test(location.pathname);
+  const VIEW_WALL = WALL || EDIT;
+  let editName = EDIT ? ((qs.get("name") || "").toLowerCase().replace(/[^\w-]/g, "").slice(0, 24) || null) : null, editList = [], lastEditPush = 0;
+  const num = (k, d) => qs.has(k) && qs.get(k) !== "" && !isNaN(+qs.get(k)) ? +qs.get(k) : d;
+  const DPR_MAX = num("dpr", WALL ? 1.5 : 0);
+  const WALL_NAME = !WALL ? null : ["1", "", "true", "on"].includes((qs.get("wall") || "").toLowerCase()) ? "wall"
+    : qs.get("wall").toLowerCase().replace(/[^\w-]/g, "").slice(0, 24) || "wall";
+  // per-display settings live on the server (editable from any device); URL params on the wall page still win
+  const wcfg = { range: 25, clock: true, night: WALL, night_from: 22, night_to: 7, dim: 30, fps: WALL ? 30 : 0, touch: false, sync: false, info: true, info_below: true, track: "",
+    frame: false, frame_guides: false, ...(FRAME_PX = { fc_x: 800, fc_y: 808, fc_r: 798, fs_x: 31, fs_y: 1945, fs_w: 1538, fs_h: 601 }) };
+  var FRAME_PX;  // faceplate defaults: measured on the 1600x2560 MediaPad, in screen pixels
+  const FRAME = () => WALL && !!wcfg.frame;
+  const fpx = k => wcfg[k] / (window.devicePixelRatio || 1);  // screen pixels -> CSS pixels  // console faceplate: scope and info strip sit in fixed windows, rest stays black
+  function applyFrame() {
+    if (!WALL) return;
+    const b = document.body; b.classList.toggle("frame", !!wcfg.frame); b.classList.toggle("guides", !!(wcfg.frame && wcfg.frame_guides)); if (wcfg.frame) b.classList.add("info");
+    for (const k of ["fs_x", "fs_y", "fs_w", "fs_h"]) b.style.setProperty("--" + k, fpx(k) + "px");
+  }
+  const wLocked = new Set();
+  const lockW = (k, v) => { wcfg[k] = v; wLocked.add(k); };
+  if (WALL) {
+    if (qs.has("clock")) lockW("clock", qs.get("clock") !== "0");
+    if (qs.has("touch")) lockW("touch", qs.get("touch") !== "0");
+    if (qs.has("info")) lockW("info", qs.get("info") !== "0");
+    if (qs.has("fps")) lockW("fps", num("fps", 30));
+    if (qs.has("dim")) lockW("dim", Math.min(100, Math.max(0, num("dim", 30))));
+    if (qs.has("range")) wLocked.add("range");
+    if (qs.has("night")) {
+      const m = qs.get("night").match(/^(\d{1,2})-(\d{1,2})$/);
+      lockW("night", !!m); if (m) { lockW("night_from", +m[1] % 24); lockW("night_to", +m[2] % 24); }
+    }
+  }
+  const FPS = () => WALL ? wcfg.fps : 0, WALL_CLOCK = () => VIEW_WALL && wcfg.clock;
+  // a wall's own look (theme, style, map, toggles, colours); never written to this browser's own settings
+  function applyLook(look) {
+    if (!look) return;
+    applyingRemote = true;
+    try {
+      for (const k of SYNC_KEYS) if (k in look && !(WALL && urlLocked.has(k))) opt[k] = look[k];
+      opt.colors = { ...(look.colors || {}) };
+      if (!THEMES[opt.theme]) opt.theme = "green";
+      if (!["classic", "clear"].includes(opt.style)) opt.style = "classic";
+      if (!TILES.includes(opt.tiles)) opt.tiles = "dark";
+      if (!["aviation", "metric"].includes(opt.units)) opt.units = "aviation";
+      painted.clear(); prevSweep = null;
+      applyPalette();
+    } finally { applyingRemote = false; }
+  }
+  const loadShared = (apply) => fetch("api/settings").then(r => r.json()).then(st => apply(st)).catch(() => {});
+  function applyWall(st) {
+    if (!st) return;
+    const wasSync = wcfg.sync;
+    for (const k in wcfg) if (k in st && !wLocked.has(k)) wcfg[k] = st[k];
+    if (WALL) { document.body.classList.toggle("notouch", !wcfg.touch); document.body.classList.toggle("info", !!wcfg.info); document.body.classList.toggle("below", !!wcfg.info_below); applyFrame(); }
+    if (!wLocked.has("range")) { applyingRemote = true; try { setRange(wcfg.range); } finally { applyingRemote = false; } }
+    if (!wcfg.sync) applyLook(st.look);
+    else if (!wasSync || EDIT) loadShared(sh => { if (WALL) { lastVer = 0; applyRemote(sh); } else applyLook(sh); });
+  }
+  const fetchWall = () => fetch("api/display/" + WALL_NAME).then(r => r.json()).then(d => applyWall(d.settings)).catch(() => {});
+  let editPushT = null;
+  function pushEdit(body) {
+    if (!editName) return Promise.resolve();
+    lastEditPush = Date.now();
+    return fetch("api/display/" + editName, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+      .then(r => r.json()).then(m => { if (m.name) { const i = editList.findIndex(w => w.name === m.name); if (i >= 0) editList[i] = m; } }).catch(() => {});
+  }
+  function scheduleEditPush() {
+    clearTimeout(editPushT);
+    editPushT = setTimeout(() => {
+      const look = { colors: opt.colors };
+      for (const k of SYNC_KEYS) look[k] = opt[k];
+      pushEdit({ look, range: opt.range });
+    }, 300);
+  }
+  if (WALL) {
+    document.body.classList.add("wall");
+    document.body.classList.toggle("notouch", !wcfg.touch);
+    document.body.classList.toggle("info", !!wcfg.info);
+    document.body.classList.toggle("below", !!wcfg.info_below);
+    applyFrame();
+    setInterval(fetchWall, 300e3);  // safety net if a live update is missed; also keeps it listed as online
+    const hrs = num("reload", 12);  // fresh page every so often keeps an always-on browser healthy
+    if (hrs > 0) setInterval(() => fetch(location.href, { cache: "no-store" }).then(r => { if (r.ok) location.reload(); }).catch(() => {}), hrs * 3600e3);
+  }
+  const nightNow = () => {
+    if (!WALL || !wcfg.night) return false;
+    const h = new Date().getHours(), a = wcfg.night_from, b = wcfg.night_to;
+    if (a === b) return false;
+    return a > b ? (h >= a || h < b) : (h >= a && h < b);
+  };
+  // ---------- cross-device sync: one shared profile on the server, applied live everywhere ----------
+  const SYNC_KEYS = ["theme", "style", "tiles", "units", "arrows", "trails", "map", "names", "labels", "fill", "paint", "sweep"];
+  const urlLocked = new Set(SYNC_KEYS.filter(k => qs.has(k)));  // URL params stay local to this screen
+  const clientId = Math.random().toString(36).slice(2, 12);
+  let syncOn = qs.get("sync") === "0" ? false : store.get("sync", true);
+  let applyingRemote = false, pushTimer = null, lastVer = 0, serverState = {}, booted = false;  // no pushes until the first sync
+  const save = k => {
+    if (EDIT) { if (booted && !applyingRemote && wcfg && !wcfg.sync && (k === "colors" || k === "range" || SYNC_KEYS.includes(k))) scheduleEditPush(); return; }
+    if (WALL && !wcfg.sync) return;  // a wall with its own look never touches the shared or local settings
+    store.set(k, opt[k]);
+    if (syncOn && booted && !applyingRemote && !WALL && (k === "colors" || SYNC_KEYS.includes(k))) schedulePush();
+  };
+  function schedulePush() {
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => {
+      const body = { colors: opt.colors, origin: clientId };
+      for (const k of SYNC_KEYS) body[k] = urlLocked.has(k) && k in serverState ? serverState[k] : opt[k];
+      fetch("api/settings", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+        .then(r => r.ok ? r.json() : Promise.reject(r.status))
+        .then(st => { lastVer = st.version; serverState = st; syncNote(); })
+        .catch(e => syncNote("sync failed (" + e + ") — will retry on next change"));
+    }, 300);
+  }
+  function applyRemote(st) {
+    if (!st || !st.version || st.version <= lastVer) return;
+    lastVer = st.version; serverState = st;
+    applyingRemote = true;
+    try {
+      for (const k of SYNC_KEYS) if (k in st && !urlLocked.has(k)) { opt[k] = st[k]; save(k); }
+      opt.colors = { ...(st.colors || {}) }; save("colors");
+      if (!THEMES[opt.theme]) opt.theme = "green";
+      if (!["classic", "clear"].includes(opt.style)) opt.style = "classic";
+      if (!TILES.includes(opt.tiles)) opt.tiles = "dark";
+      if (!["aviation", "metric"].includes(opt.units)) opt.units = "aviation";
+      painted.clear(); prevSweep = null;
+      applyPalette(); setRange(opt.range);
+      if (document.body.classList.contains("settings") && !pk.key) buildSettings();
+    } finally { applyingRemote = false; }
+    syncNote();
+  }
+  function syncNote(err) {
+    const n = $("sNote"); if (!n) return;
+    n.textContent = err || (!syncOn ? "this device keeps its own settings" :
+      lastVer ? "in sync · last change " + new Date(lastVer * 1000).toLocaleTimeString([], { hour12: false }) : "in sync");
+  }
+
+  let P = {};  // effective palette: colours as [r,g,b], numbers as-is
+  function applyPalette() {
+    const raw = Object.assign({}, THEMES[opt.theme], opt.colors);
+    P = {}; for (const k in raw) P[k] = typeof raw[k] === "string" ? hexRgb(raw[k]) : raw[k];
+    P.raw = raw;
+    const st = document.documentElement.style;
+    st.setProperty("--fg", raw.text); st.setProperty("--fg-rgb", P.text.join(","));
+    st.setProperty("--bg", rgbHex(P.fill.map(v => v * .03 + 5)));
+    mapKey = "";
+  }
+
+  const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+  const $ = id => document.getElementById(id);
+  let data = { aircraft: [], home: null }, clockOffset = 0, offSamples = [], selected = null, hitList = [];
+  let nearHex = null, nearSince = 0;  // how long the current "nearest" plane has been nearest (route lookups wait 15 s)
+  let basemap = null, mapCanvas = document.createElement("canvas"), mapKey = "", loadedMapKey = null, homeKey = "", mapRange = 0;
+  const routes = {};
+
+  let rangeChangedAt = 0;
+  function setRange(r) {
+    r = Math.min(60, Math.max(3, +r || 15));
+    r = RANGES.reduce((b, v) => Math.abs(Math.log(v / r)) < Math.abs(Math.log(b / r)) ? v : b);  // snap to the nearest step
+    if (r === opt.range && $("rlabel").textContent) return;
+    opt.range = r; rangeChangedAt = performance.now(); save("range");
+    $("rlabel").textContent = r + " NM"; updatePanel();
+  }
+
+  // ---------- data ----------
+  let pageVer = "";
+  function connect() {
+    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname.replace(/\/[^/]*$/, "/") + "ws");
+    ws.onmessage = e => {
+      const m = JSON.parse(e.data);
+      if (m.type === "display") {
+        if (WALL && m.name === WALL_NAME) applyWall(m.settings);
+        else if (EDIT) editMessage(m);
+        return;
+      }
+      if (m.type === "settings" && (EDIT || (WALL && !wcfg.sync))) { if (EDIT && wcfg.sync) applyLook(m); return; }
+      if (m.type === "settings") { if (syncOn && m.origin !== clientId) applyRemote(m); else if (m.origin === clientId) lastVer = Math.max(lastVer, m.version); return; }
+      if (m.type !== "snapshot") return;
+      if (m.ver) { if (pageVer && m.ver !== pageVer) location.reload(); pageVer = m.ver; }  // server got a new version: pick it up
+      {  // server clock = local clock + offset. Each message arrives a little late (network), so the latest
+         // sample understates the offset by a varying amount; the largest recent sample is the least delayed one
+        offSamples.push(m.now - Date.now() / 1000); if (offSamples.length > 20) offSamples.shift();
+        clockOffset = Math.max(...offSamples);
+      }
+      data = m;
+      const hk = m.home ? m.home.lat + "," + m.home.lon : "";
+      if (hk !== homeKey) {  // location moved: drop map + painted blips from the old spot
+        homeKey = hk; basemap = null; loadedMapKey = null; mapKey = ""; painted.clear(); prevSweep = null; selected = null;
+        if (document.body.classList.contains("settings")) locStatus();
+      }
+      if (m.map_key && m.map_key !== loadedMapKey) loadMap(m.map_key);
+      if (document.body.classList.contains("settings")) locStatus();
+      const st = $("status");
+      st.textContent = m.error ? "FEED ERROR · " + m.error.slice(0, 80) : `FEED ${(m.source || "").toUpperCase()} · ${m.home.name || ""} ${m.home.lat.toFixed(3)}, ${m.home.lon.toFixed(3)}`;
+      st.classList.toggle("err", !!m.error);
+      updatePanel();
+    };
+    ws.onopen = () => { if (WALL) ws.send(JSON.stringify({ type: "hello", display: WALL_NAME })); };
+    ws.onclose = () => { $("status").textContent = "RECONNECTING…"; setTimeout(connect, 3000); };
+    ws.onerror = () => ws.close();
+    setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000);
+  }
+  let mapLoading = false;
+  function loadMap(want) {
+    if (mapLoading) return; mapLoading = true;
+    fetch("api/map?k=" + encodeURIComponent(want), { cache: "no-store" }).then(r => r.ok ? r.json() : Promise.reject()).then(m => {
+      mapLoading = false;
+      if (m.key !== want) return;  // server moved again; next snapshot will retry
+      const h = data.home, k = Math.cos(h.lat * Math.PI / 180);
+      const xy = (lat, lon) => [(lon - h.lon) * 60 * k, (lat - h.lat) * 60];
+      basemap = {
+        roads: m.roads.map(r => ({ c: r.c, p: r.p.map(p => xy(p[0], p[1])) })),
+        places: m.places.map(p => ({ ...p, xy: xy(p.lat, p.lon) })),
+        airports: m.airports.map(a => ({ ...a, xy: xy(a.lat, a.lon) })),
+      };
+      mapKey = ""; loadedMapKey = m.key;
+    }).catch(() => setTimeout(() => { mapLoading = false; }, 10000));
+  }
+  connect();
+
+  const now = () => Date.now() / 1000 + clockOffset;
+  const isAlert = a => ["7500", "7600", "7700"].includes(a.squawk) || (a.emergency && a.emergency !== "none");
+  const isMil = a => (a.dbFlags || 0) & 1;
+  const alt = a => a.alt_baro === "ground" ? "GND" : a.alt_baro != null ? a.alt_baro : a.alt_geom;
+  // units: aviation (ft, kt, fpm) or metric (m, km/h, m/s); data from the feed is always ft / kt / fpm
+  const METRIC = () => opt.units === "metric";
+  const altM = v => Math.round(v * .3048 / 10) * 10;
+  const fmtAlt = a => { const v = alt(a); return v === "GND" ? "GND" : v == null ? "—" : METRIC() ? altM(v).toLocaleString("en-US") + " m"
+    : v >= 18000 ? "FL" + String(Math.round(v / 100)).padStart(3, "0") : v.toLocaleString() + " ft"; };
+  const shortAlt = a => { const v = alt(a); return v === "GND" ? "GND" : v == null ? "" : METRIC() ? String(altM(v)) : String(Math.round(v / 100)).padStart(3, "0"); };
+  const fmtSpd = gs => !gs ? "—" : METRIC() ? Math.round(gs * 1.852) + " km/h" : Math.round(gs) + " kt";
+  const fmtVs = r => METRIC() ? (r > 0 ? "+" : "") + (r * .00508).toFixed(1) + " m/s" : (r > 0 ? "+" : "") + Math.round(r) + " fpm";
+  const name = a => a.flight || a.r || a.hex.toUpperCase();
+  // "clear" style (FlightScnr-like): colour-coded tags that stay readable on top of the map
+  const INK = { call: [255, 255, 255], type: [255, 214, 74], up: [54, 214, 255], down: [255, 90, 217], icon: [255, 165, 58] };
+  const TYPE_NAMES = { A19N: "A319neo", A20N: "A320neo", A21N: "A321neo", A318: "A318", A319: "A319", A320: "A320", A321: "A321",
+    A332: "A330-200", A333: "A330-300", A339: "A330-900", A359: "A350-900", A35K: "A350-1000", A388: "A380", BCS1: "A220-100", BCS3: "A220-300",
+    B712: "717", B733: "737-300", B734: "737-400", B735: "737-500", B736: "737-600", B737: "737-700", B738: "737-800", B739: "737-900",
+    B37M: "737 MAX 7", B38M: "737 MAX 8", B39M: "737 MAX 9", B3XM: "737 MAX 10", B752: "757-200", B753: "757-300", B762: "767-200",
+    B763: "767-300", B764: "767-400", B772: "777-200", B77L: "777-200LR", B77W: "777-300ER", B773: "777-300", B744: "747-400",
+    B748: "747-8", B788: "787-8", B789: "787-9", B78X: "787-10", MD11: "MD-11", MD88: "MD-88", MD90: "MD-90",
+    E135: "ERJ-135", E145: "ERJ-145", E170: "E170", E75L: "E175", E75S: "E175", E190: "E190", E195: "E195", E290: "E190-E2", E295: "E195-E2",
+    CRJ2: "CRJ-200", CRJ7: "CRJ-700", CRJ9: "CRJ-900", CRJX: "CRJ-1000", DH8D: "Dash 8-400", AT72: "ATR 72", AT76: "ATR 72-600",
+    C172: "Cessna 172", C182: "Cessna 182", C150: "Cessna 150", C152: "Cessna 152", C208: "Caravan", C25A: "Citation CJ2", C25B: "Citation CJ3",
+    C25C: "Citation CJ4", C56X: "Citation Excel", C68A: "Citation Latitude", C700: "Citation Longitude", C750: "Citation X",
+    CL30: "Challenger 300", CL35: "Challenger 350", CL60: "Challenger 600", GLF4: "Gulfstream IV", GLF5: "Gulfstream V", GLF6: "G650",
+    GLEX: "Global Express", E55P: "Phenom 300", E50P: "Phenom 100", PC12: "PC-12", PC24: "PC-24", BE20: "King Air 200", BE35: "Bonanza",
+    BE36: "Bonanza", BE9L: "King Air 90", SR22: "Cirrus SR22", SR20: "Cirrus SR20", SF50: "Vision Jet", PA28: "Piper Cherokee",
+    PA32: "Piper Saratoga", PA34: "Seneca", PA46: "Piper M-class", P28A: "Piper Archer", FA50: "Falcon 50", FA7X: "Falcon 7X",
+    F2TH: "Falcon 2000", LJ45: "Learjet 45", LJ75: "Learjet 75", H25B: "Hawker 800", EC30: "H130 heli", EC35: "H135 heli",
+    EC45: "H145 heli", A109: "AW109 heli", B06: "Bell 206", B407: "Bell 407", R44: "Robinson R44", R22: "Robinson R22",
+    S76: "S-76 heli", H60: "Black Hawk", C130: "C-130", C17: "C-17", K35R: "KC-135", B52: "B-52", F16: "F-16", F18S: "F/A-18" };
+  const typeName = a => TYPE_NAMES[a.t] || a.t || "";
+  const PLANE = [[0, -1], [.11, -.82], [.11, -.3], [.95, .12], [.95, .3], [.11, .08], [.08, .62], [.36, .8], [.36, .93], [0, .84],
+    [-.36, .93], [-.36, .8], [-.08, .62], [-.11, .08], [-.95, .3], [-.95, .12], [-.11, -.3], [-.11, -.82]];
+  const card = d => ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"][Math.round(d / 22.5) % 16];
+  const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  // ---------- tracking: a wall can follow one plane anywhere; the view is then centred on it ----------
+  const trackQ = () => VIEW_WALL && wcfg.track ? String(wcfg.track).toUpperCase() : "";
+  const trackInfo = () => { const q = trackQ(); return q ? (data.tracked && data.tracked[q]) || { searching: true } : null; };
+  const trackedAc = () => { const t = trackInfo(); return t && t.ac ? t.ac : null; };
+  const findAc = hex => data.aircraft.find(a => a.hex === hex) || (trackedAc() && trackedAc().hex === hex ? trackedAc() : null);
+  function viewCenter(t) {
+    const a = trackedAc();
+    if (!a) return data.home;
+    let lat = a.lat, lon = a.lon;
+    if (a.gs && a.track != null && alt(a) !== "GND") {  // glide between updates like every other blip
+      const dt = Math.min(Math.max(t - a.ts, 0), 20), d = a.gs * dt / 3600, r = a.track * Math.PI / 180;
+      lat += d * Math.cos(r) / 60; lon += d * Math.sin(r) / (60 * Math.cos(lat * Math.PI / 180));
+    }
+    return { lat, lon };
+  }
+  // offset (nm) of the view centre from home, in the basemap's own coordinates
+  const viewOffset = (v) => { const h = data.home, k = Math.cos(h.lat * Math.PI / 180); return [(v.lon - h.lon) * 60 * k, (v.lat - h.lat) * 60]; };
+  let curView = null;  // set each frame
+
+  function pos(a, t, c) {
+    const h = c || data.home, k = Math.cos(h.lat * Math.PI / 180);
+    let x = (a.lon - h.lon) * 60 * k, y = (a.lat - h.lat) * 60;
+    if (a.gs && a.track != null && alt(a) !== "GND") {
+      const dt = Math.min(Math.max(t - a.ts, 0), 20), d = a.gs * dt / 3600, r = a.track * Math.PI / 180;
+      x += d * Math.sin(r); y += d * Math.cos(r);
+    }
+    return [x, y];
+  }
+  // full flight path (from takeoff) for the selected aircraft, refreshed every ~45 s
+  const tracks = {};
+  function fullTrack(a) {
+    const c = tracks[a.hex], now = Date.now();
+    if (!c || (!c.busy && now - c.t > 45000)) {
+      tracks[a.hex] = { t: now, busy: true, pts: c ? c.pts : [] };
+      fetch("api/track/" + a.hex).then(r => r.json()).then(j => { tracks[a.hex] = { t: Date.now(), busy: false, pts: Array.isArray(j) ? j : [] }; })
+        .catch(() => { tracks[a.hex].busy = false; });
+    }
+    return tracks[a.hex].pts;
+  }
+  function trailPts(a, full) {
+    const h = curView || data.home, k = Math.cos(h.lat * Math.PI / 180), live = a.trail || [];
+    let pts = live;
+    if (full) {
+      const t0 = live.length ? live[0][0] : Infinity;
+      pts = fullTrack(a).filter(p => p[0] < t0 - 1).concat(live);
+    }
+    return pts.map(p => [(p[2] - h.lon) * 60 * k, (p[1] - h.lat) * 60]);
+  }
+
+  // ---------- drawing ----------
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    const r = cv.getBoundingClientRect(); dpr = window.devicePixelRatio || 1; if (DPR_MAX) dpr = Math.min(dpr, DPR_MAX);
+    W = r.width; H = r.height; cv.width = W * dpr; cv.height = H * dpr; mapKey = "";
+  }
+  new ResizeObserver(resize).observe($("scope")); resize();
+
+  // ---------- background map tiles (Esri via the server's cache), re-tinted to the theme ----------
+  const tileImgs = new Map();
+  let tilesVer = 0, tileBump = null, tileCanvas = document.createElement("canvas"), waterCanvas = document.createElement("canvas");
+  function tileImg(src, z, x, y, hi) {
+    const k = `${src}/${z}/${x}/${y}` + (hi ? "@2x" : "");
+    let t = tileImgs.get(k);
+    if (t && t.failed && Date.now() - t.failed > 60000) { tileImgs.delete(k); t = null; }
+    if (!t) {
+      t = { img: new Image(), ok: false, failed: 0 };
+      t.img.onload = () => { t.ok = true; clearTimeout(tileBump); tileBump = setTimeout(() => tilesVer++, 120); };
+      t.img.onerror = () => { t.failed = Date.now(); };
+      t.img.src = `api/tile/${src}/${z}/${x}/${y}` + (hi ? "?r=2" : "");
+      tileImgs.set(k, t);
+      if (tileImgs.size > 800) for (const old of [...tileImgs.keys()].slice(0, 200)) tileImgs.delete(old);
+    }
+    return t;
+  }
+  // "water only": pick the water out of a dark map (it's the only bluish colour there) and draw just that, tinted
+  let hasCarto = false;
+  fetch("api/keys").then(r => r.json()).then(k => { hasCarto = !!k.carto; tilesVer++; }).catch(() => {});
+  function waterMask(tl, src) {
+    if (tl.mask) return tl.mask;
+    const img = tl.img, w = img.naturalWidth || 256, h = img.naturalHeight || 256, c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const g = c.getContext("2d"); g.drawImage(img, 0, 0);
+    const d = g.getImageData(0, 0, w, h), p = d.data, N = w * h;
+    if (src === "carto-dark") {
+      // CARTO dark: lakes/sea are exactly (44,53,60), rivers a brighter cyan. County lines share the lake colour but are
+      // thin dashes, so lake pixels only count where a 3x3 block is all lake (an "opening": erode, then grow back).
+      const lake = new Uint8Array(N), river = new Uint8Array(N);
+      for (let i = 0; i < N; i++) {
+        const r = p[i * 4], gr = p[i * 4 + 1], b = p[i * 4 + 2];
+        lake[i] = Math.abs(r - 44) <= 4 && Math.abs(gr - 53) <= 4 && Math.abs(b - 60) <= 4 ? 1 : 0;
+        river[i] = gr - r >= 15 && b > 60 ? 1 : 0;
+      }
+      const all3 = (m) => { const o = new Uint8Array(N); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x;
+          o[i] = m[i - w - 1] & m[i - w] & m[i - w + 1] & m[i - 1] & m[i] & m[i + 1] & m[i + w - 1] & m[i + w] & m[i + w + 1]; } return o; };
+      const any3 = (m) => { const o = new Uint8Array(N); for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x;
+          o[i] = m[i - w - 1] | m[i - w] | m[i - w + 1] | m[i - 1] | m[i] | m[i + 1] | m[i + w - 1] | m[i + w] | m[i + w + 1]; } return o; };
+      const open = any3(all3(lake));
+      // keep tile edges as-is so neighbouring tiles join without a seam
+      for (let x = 0; x < w; x++) { open[x] = lake[x]; open[N - w + x] = lake[N - w + x]; }
+      for (let y = 0; y < h; y++) { open[y * w] = lake[y * w]; open[y * w + w - 1] = lake[y * w + w - 1]; }
+      for (let i = 0; i < N; i++) { p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = 255; p[i * 4 + 3] = open[i] || river[i] ? 255 : 0; }
+    } else for (let i = 0; i < p.length; i += 4) {
+      const r = p[i], gr = p[i + 1], b = p[i + 2];
+      const a = b >= r ? Math.min(1, Math.max(0, (58 - (r + gr + b) / 3) / 16)) : 0;
+      p[i] = p[i + 1] = p[i + 2] = 255; p[i + 3] = a * 255;
+    }
+    g.putImageData(d, 0, 0);
+    return (tl.mask = c);
+  }
+  function drawTiles(m, cx, cy, R, s) {
+    const h = mapView || data.home; if (!h || opt.tiles === "off") return;
+    // "radar blue": navy land (faint roads kept) with the water picked out in bright blue on top
+    const radar = opt.tiles === "radar", water = opt.tiles === "water";
+    const src = water || radar ? (hasCarto ? "carto-dark" : "dark") : opt.tiles;
+    const pic = tl => water ? waterMask(tl, src) : tl.img, masks = [];
+    const D = Math.PI / 180, k = Math.cos(h.lat * D);
+    const maxz = { satellite: 18, vfr: 12, "carto-dark": 18, "carto-light": 18, "carto-voyager": 18 }[src] || 16, minz = src === "vfr" ? 8 : 3;
+    const lon2x = (lo, z) => (lo + 180) / 360 * 2 ** z;
+    const lat2y = (la, z) => (1 - Math.log(Math.tan(la * D) + 1 / Math.cos(la * D)) / Math.PI) / 2 * 2 ** z;
+    const x2lon = (x, z) => x / 2 ** z * 360 - 180;
+    const y2lat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / D;
+    const P2 = (la, lo) => [cx + (lo - h.lon) * 60 * k * s, cy - (la - h.lat) * 60 * s];
+    const dlat = opt.range * 1.05 / 60, dlon = dlat / k;
+    // a 256px tile should land at about its native size on screen
+    // "detail" asks for a coarser zoom (fewer small streets); CARTO's 512px tiles keep that sharp
+    const less = water ? 0 : Math.max(0, Math.min(3, P.tiles_detail ?? 0)), hi = less > 0 && src.startsWith("carto");
+    let z = Math.max(minz, Math.min(maxz, Math.round(Math.log2(21600 * k * s * dpr / 256)) - less));
+    let x0, x1, y0, y1;
+    for (;;) {
+      x0 = Math.floor(lon2x(h.lon - dlon, z)); x1 = Math.floor(lon2x(h.lon + dlon, z));
+      y0 = Math.floor(lat2y(h.lat + dlat, z)); y1 = Math.floor(lat2y(h.lat - dlat, z));
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 140 || z <= minz) break;
+      z--;
+    }
+    tileCanvas.width = W * dpr; tileCanvas.height = H * dpr;
+    const t = tileCanvas.getContext("2d");
+    t.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const rects = [];
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+      const [ax, ay] = P2(y2lat(y, z), x2lon(x, z)), [bx, by] = P2(y2lat(y + 1, z), x2lon(x + 1, z));
+      const r = [ax, ay, bx - ax + .6, by - ay + .6];  // tiny overlap hides seams
+      const tl = tileImg(src, z, x, y, hi);
+      if (tl.ok) { t.drawImage(pic(tl), ...r); rects.push(r); if (radar) masks.push([waterMask(tl, src), null, r]); continue; }
+      // not loaded yet: stretch a lower-zoom tile we already have
+      for (let up = 1; up <= 4 && z - up >= 0; up++) {
+        const f = 2 ** up, px = Math.floor(x / f), py = Math.floor(y / f), pt = tileImgs.get(`${src}/${z - up}/${px}/${py}` + (hi ? "@2x" : ""));
+        if (pt && pt.ok) {
+          const sz = (pt.img.naturalWidth || 256) / f;
+          const sr = [(x - px * f) * sz, (y - py * f) * sz, sz, sz];
+          t.drawImage(pic(pt), ...sr, ...r); rects.push(r); if (radar) masks.push([waterMask(pt, src), sr, r]); break;
+        }
+      }
+    }
+    if (radar) {
+      t.globalCompositeOperation = "lighter"; t.globalAlpha = .7; t.drawImage(tileCanvas, 0, 0, W, H);  // lift the very dark base
+      t.globalAlpha = 1; t.globalCompositeOperation = "color"; t.fillStyle = "#2f5d85";  // land: navy, roads stay a little lighter
+      for (const r of rects) t.fillRect(...r);
+      t.globalCompositeOperation = "source-over";
+      waterCanvas.width = tileCanvas.width; waterCanvas.height = tileCanvas.height;
+      const w = waterCanvas.getContext("2d"); w.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const [mk, sr, r] of masks) sr ? w.drawImage(mk, ...sr, ...r) : w.drawImage(mk, ...r);
+      w.globalCompositeOperation = "source-in"; w.fillStyle = rgbHex(P.tiles_tint); w.fillRect(0, 0, W, H);
+      t.drawImage(waterCanvas, 0, 0, W, H);
+    } else if (water) {  // white water mask -> water colour
+      t.globalCompositeOperation = "source-in"; t.fillStyle = rgbHex(P.tiles_tint); t.fillRect(0, 0, W, H);
+      t.globalCompositeOperation = "source-over";
+    } else if (opt.tiles === "dark" || opt.tiles === "carto-dark") {  // the dark bases are very dim: add it on top of itself (cheap brighten, no canvas filters)
+      t.globalCompositeOperation = "lighter"; t.globalAlpha = .7;
+      t.drawImage(tileCanvas, 0, 0, W, H);
+      t.globalCompositeOperation = "source-over"; t.globalAlpha = 1;
+    }
+    if (["dark", "light", "carto-dark", "carto-light"].includes(opt.tiles)) {  // keep the map's light/dark but take the tint's colour
+      // tint strength 0 = the map's own colours (FlightScnr look: CARTO dark water glows blue), 100 = all one colour
+      t.globalCompositeOperation = "color"; t.fillStyle = rgbHex(P.tiles_tint); t.globalAlpha = (P.tiles_tint_amt ?? 100) / 100;
+      for (const r of rects) t.fillRect(...r);
+      t.globalCompositeOperation = "source-over"; t.globalAlpha = 1;
+    }
+    m.save(); m.beginPath(); m.arc(cx, cy, R * 1.2, 0, 7); m.clip();
+    m.globalAlpha = P.tiles_level / 100;
+    m.drawImage(tileCanvas, 0, 0, W, H);
+    m.restore();
+  }
+
+  // ---------- vector map: roads, towns and airports from OpenFreeMap (via the server), for wherever the view is ----------
+  const vtiles = new Map();
+  let vtVer = 0, vtBump = null;
+  const vtZoom = () => (P.road_level ?? 1) >= 4 && opt.range <= 12 ? 11 : opt.range <= 12 ? 10 : opt.range <= 30 ? 9 : 8;  // local roads only come in z11 tiles
+  function vtGet(z, x, y) {
+    const key = `${z}/${x}/${y}`;
+    let t = vtiles.get(key);
+    if (t && t.failed && Date.now() - t.failed > 60000) { vtiles.delete(key); t = null; }
+    if (!t) {
+      t = { d: null, failed: 0 };
+      vtiles.set(key, t);
+      fetch("api/vmap/" + key).then(r => r.ok ? r.json() : Promise.reject()).then(d => {
+        t.d = d; clearTimeout(vtBump); vtBump = setTimeout(() => vtVer++, 100);
+      }).catch(() => { t.failed = Date.now(); });
+      if (vtiles.size > 300) for (const old of [...vtiles.keys()].slice(0, 100)) vtiles.delete(old);
+    }
+    return t;
+  }
+  function vtList(c, rng) {  // loaded tiles covering rng nm around c (asks for any that are missing)
+    const z = vtZoom(), D = Math.PI / 180, n = 2 ** z, k = Math.cos(c.lat * D), dlat = rng / 60, dlon = dlat / k;
+    const lx = lo => Math.floor((lo + 180) / 360 * n), ly = la => Math.floor((1 - Math.log(Math.tan(la * D) + 1 / Math.cos(la * D)) / Math.PI) / 2 * n);
+    const out = [];
+    for (let x = lx(c.lon - dlon); x <= lx(c.lon + dlon); x++) for (let y = ly(c.lat + dlat); y <= ly(c.lat - dlat); y++) {
+      const t = vtGet(z, x, y); if (t.d) out.push(t.d);
+    }
+    return out;
+  }
+
+  let mapView = null;
+  function renderMap(cx, cy, R, s) {
+    const key = [mapViewVer, vtVer, vtZoom(), W, H, dpr, opt.range, P.raw.map, P.map_level, basemap ? 1 : 0, opt.map, opt.tiles, P.raw.tiles_tint, P.tiles_level, P.tiles_detail, P.road_level, P.tiles_tint_amt, tilesVer, data.home ? data.home.lat : 0].join("|");
+    if (key === mapKey) return;
+    mapKey = key; mapRange = opt.range; mapView = curView;
+    mapCanvas.width = W * dpr; mapCanvas.height = H * dpr;
+    const m = mapCanvas.getContext("2d");
+    m.setTransform(dpr, 0, 0, dpr, 0, 0); m.clearRect(0, 0, W, H);
+    drawTiles(m, cx, cy, R, s);
+    if (!opt.map || !data.home) return;
+    const c = mapView || data.home, kk = Math.cos(c.lat * Math.PI / 180);
+    const vts = vtList(c, opt.range * 1.3);
+    if (!vts.length && !basemap) return;
+    m.save(); m.beginPath(); m.arc(cx, cy, R * 1.2, 0, 7); m.clip();  // a bit beyond the ring: the layer slides while following a plane
+    m.lineJoin = m.lineCap = "round";
+    const [ox, oy] = viewOffset(c);
+    const lim = opt.range * 1.05, lv = P.map_level / 100;
+    const rl = Math.max(1, Math.min(4, P.road_level ?? 1));
+    for (let cls = rl; cls >= 1; cls--) {  // 1 = motorways/trunk, 2 primary, 3 secondary, 4 tertiary; smaller roads drawn first, thinner and fainter
+      m.strokeStyle = rgba(P.map, lv * [1, .55, .42, .32][cls - 1]);
+      m.lineWidth = [1.8, 1.1, .9, .75][cls - 1] * Math.max(1, R / 450);
+      m.beginPath();
+      if (vts.length) {  // vector tiles: [lat, lon, lat, lon, ...] per road
+        for (const d of vts) for (const r of d.roads) {
+          if (r.c !== cls) continue;
+          const p = r.p;
+          for (let i = 0; i < p.length; i += 2) {
+            const X = cx + (p[i + 1] - c.lon) * 60 * kk * s, Y = cy - (p[i] - c.lat) * 60 * s;
+            if (i) m.lineTo(X, Y); else m.moveTo(X, Y);
+          }
+        }
+      } else for (const r of basemap.roads) {  // fallback: the older whole-area map
+        if (r.c !== cls) continue;
+        let pen = false;
+        for (let i = 0; i < r.p.length; i++) {
+          const [x, y] = r.p[i];
+          const X = x - ox, Y = y - oy;
+          if (Math.abs(X) > lim * 1.5 && Math.abs(Y) > lim * 1.5) { pen = false; continue; }
+          if (pen) m.lineTo(cx + X * s, cy - Y * s); else { m.moveTo(cx + X * s, cy - Y * s); pen = true; }
+        }
+      }
+      m.stroke();
+    }
+    m.restore();
+  }
+
+  const boxes = [];
+  const onScreen = (x, y, w, h) => x >= 2 && y >= 2 && x + w <= W - 2 && y + h <= H - 2;  // labels never hang off the edge
+  const overlaps = (b) => boxes.some(o => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+
+  let lastFrame = 0, mapViewVer = 0, scopeGeo = null;
+  function draw(ts) {
+    if (FPS() && ts && ts - lastFrame < 1000 / FPS() - 2) return requestAnimationFrame(draw);
+    lastFrame = ts || performance.now();
+    const t = now();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    let cx = W / 2, cy = H / 2, R = Math.min(W, H) / 2 - (VIEW_WALL ? 3 : Math.max(28, Math.min(W, H) * 0.05));
+    if (FRAME()) { cx = fpx("fc_x"); cy = fpx("fc_y"); R = fpx("fc_r"); }  // canvas starts at the top of the screen
+    if (R < 40 || !P.text) return requestAnimationFrame(draw);
+    const s = R / opt.range, fs = Math.max(11, R / 34), lw = Math.max(1, R / 420);
+    curView = data.home ? viewCenter(t) : null;
+    scopeGeo = { cx, cy, R };
+    if (data.home && !trackedAc() && mapView && mapView !== data.home && (mapView.lat !== data.home.lat || mapView.lon !== data.home.lon)) mapViewVer++;  // stopped following: back home
+    const font = (sz, b) => `${b ? "bold " : ""}${sz}px "Share Tech Mono", monospace`;
+    const sfont = (sz, b) => `${b ? 700 : 600} ${sz}px Montserrat, "Share Tech Mono", sans-serif`;
+    const CLEAR = opt.style === "clear";
+    // aircraft & label sizes: set sizes, optionally growing when zoomed in and shrinking when zoomed out (sizes as set at 15 nm)
+    const zf = Math.min(3, Math.max(.4, Math.pow(15 / opt.range, .6 * (P.zoom_scale ?? 0) / 100)));
+    const ps = (P.plane_size ?? 100) / 100 * zf, ls = (P.label_size ?? 100) / 100 * zf;
+    boxes.length = 0;
+    const clockY = cy + R * .76;
+    const creditY = cy + R * .9;
+    if (VIEW_WALL && opt.tiles !== "off") boxes.push([cx - fs * 9, creditY - fs, cx + fs * 9, creditY + 2]);  // map credit
+    if (WALL_CLOCK()) boxes.push([cx - fs * 4, clockY - fs, cx + fs * 4, clockY + fs * 2]);  // aircraft labels keep clear of the clock
+
+    // background fill (radial)
+    if (opt.fill) {
+      const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, R);
+      const op = P.fill_opacity / 100;
+      g.addColorStop(0, rgba(P.fill, op * 1.1)); g.addColorStop(1, rgba(P.fill, op * .6));
+      ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+    }
+
+    // sweep wake: front colour at the line, blending to back colour, fading out over wake_length
+    const st = performance.now() / 1000;  // the sweep runs on this screen's own steady clock: no jumps when data arrives
+    const sweep = ((st % SWEEP_S) / SWEEP_S) * Math.PI * 2;
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+    const noSweep = !!trackQ() || opt.sweep === false;  // sweep turned off, or following a plane: no sweep, planes at full brightness
+    if (ctx.createConicGradient && !noSweep) {
+      const len = Math.max(5, P.wake_length) * Math.PI / 180, frac = len / (Math.PI * 2), op = P.wake_opacity / 100;
+      const cg = ctx.createConicGradient(sweep - Math.PI / 2 - len, cx, cy);
+      for (let i = 0; i <= 24; i++) {
+        const p = i / 24, u = 1 - p;  // u = 0 at the sweep line
+        cg.addColorStop(Math.min(p * frac, 1), rgba(mix(P.wake_front, P.wake_back, Math.pow(u, .6)), op * Math.pow(1 - u, 1.2)));
+      }
+      if (frac < 1) { cg.addColorStop(Math.min(1, frac + 1e-4), rgba(P.wake_front, 0)); cg.addColorStop(1, rgba(P.wake_front, 0)); }
+      ctx.fillStyle = cg; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+    }
+    ctx.restore();
+
+    // map roads (cached layer)
+    if (opt.map || opt.tiles !== "off") {
+      // following a plane: slide the cached map layer, and redraw it once it has drifted ~8% of the range
+      let [dx, dy] = mapView ? [viewOffset(curView)[0] - viewOffset(mapView)[0], viewOffset(curView)[1] - viewOffset(mapView)[1]] : [0, 0];
+      if (Math.hypot(dx, dy) > opt.range * .08) { mapViewVer++; dx = dy = 0; }
+      // while pinching/scrolling, stretch the last map render and only redraw roads once zoom settles
+      if (!mapRange || performance.now() - rangeChangedAt > 160) renderMap(cx, cy, R, s);
+      if (mapView === curView) dx = dy = 0;
+      const k = mapRange ? mapRange / opt.range : 1;
+      ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+      ctx.translate(cx - dx * s, cy + dy * s); ctx.scale(k, k); ctx.translate(-cx, -cy);
+      ctx.drawImage(mapCanvas, 0, 0, W, H); ctx.restore();
+    }
+
+    // rings, ticks, compass. Range rings sit at round distances (5, 10, 20 km…), so each ring is a fixed real distance while zooming
+    ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+    // FlightScnr-style: 4 evenly spaced rings that keep their size on screen; only their numbers change with the zoom
+    const ringName = "nm", rangeU = opt.range, rings = [1, 2].map(i => rangeU * i / 3);  // outline + 2 inner rings
+    const gl = (P.grid_level ?? 5) / 100;  // "Rings & lines strength"
+    const halo = (w) => { ctx.save(); ctx.strokeStyle = `rgba(0,0,0,${.45 * gl})`; ctx.lineWidth = w + 2.5 * lw; ctx.stroke(); ctx.restore(); };
+    // bold dotted rings: round dots spaced out, readable without covering the map
+    const dots = () => { ctx.lineCap = "butt"; ctx.setLineDash([9 * lw, 16 * lw]); };  // bold dashes, well spaced
+    ctx.strokeStyle = rgba(P.grid, .55 + .4 * gl); ctx.lineWidth = lw * (2.2 + gl); dots();
+    for (const d of rings) { ctx.beginPath(); ctx.arc(cx, cy, R * d / rangeU, 0, 7); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.lineCap = "butt";
+    ctx.strokeStyle = rgba(P.grid, .7 + .3 * gl); ctx.lineWidth = lw * (2.4 + gl); dots();  // the scope edge, dashed like the rings
+    ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke(); ctx.setLineDash([]); ctx.lineCap = "butt";
+    ctx.save(); ctx.translate(cx, cy);
+    const cr = VIEW_WALL ? R - 16 * lw - fs * .8 : R + fs * 1.1;  // wall mode: compass labels inside the ring
+    // dashed N-S / E-W crosshair and an 8-point compass (no degree numbers or ticks)
+    dots(); ctx.strokeStyle = rgba(P.grid, .5 + .4 * gl); ctx.lineWidth = lw * (2.2 + gl);
+    ctx.beginPath(); ctx.moveTo(0, -R); ctx.lineTo(0, R); ctx.moveTo(-R, 0); ctx.lineTo(R, 0); ctx.stroke(); ctx.setLineDash([]); ctx.lineCap = "butt";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.lineJoin = "round";
+    ["N", "NE", "E", "SE", "S", "SW", "W", "NW"].forEach((n, i) => {
+      const an = i * Math.PI / 4, x = Math.sin(an) * cr, y = -Math.cos(an) * cr;
+      ctx.font = (CLEAR ? sfont : font)(i % 2 ? fs * .95 : fs * 1.2, true);
+      ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,.75)"; ctx.strokeText(n, x, y);
+      ctx.fillStyle = rgba(P.grid, i % 2 ? .85 : 1); ctx.fillText(n, x, y);
+    });
+    ctx.strokeStyle = rgba(P.grid, .85); ctx.lineWidth = 1.2 * lw;
+    ctx.beginPath(); ctx.moveTo(-6, 0); ctx.lineTo(6, 0); ctx.moveTo(0, -6); ctx.lineTo(0, 6); ctx.stroke();
+    ctx.restore();
+
+    // sweep line
+    if (!noSweep) {
+      ctx.save(); ctx.strokeStyle = rgba(P.sweep, .95); ctx.lineWidth = 2 * lw; ctx.shadowColor = rgbHex(P.sweep); ctx.shadowBlur = 12;
+      ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.sin(sweep) * R, cy - Math.cos(sweep) * R); ctx.stroke(); ctx.restore();
+    }
+
+    // aircraft geometry first (trails, arrows, blips), labels afterwards so they can avoid arrows
+    hitList = [];
+    const labels = [];
+    const sweepDeg = sweep * 180 / Math.PI;
+    ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R + 2, 0, 7); ctx.clip();
+    const step = prevSweep === null ? null : ((sweep - prevSweep) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+    const live = new Set();
+    const tAc = trackedAc();
+    const drawList = data.home ? (tAc && !data.aircraft.some(x => x.hex === tAc.hex) ? data.aircraft.concat([tAc]) : data.aircraft) : [];
+    for (const a0 of drawList) {
+      let a = a0, [x, y] = pos(a0, t, curView);
+      if (opt.paint && !noSweep) {
+        // like a real radar: a target only moves when the sweep line passes over it
+        live.add(a0.hex);
+        const b = ((Math.atan2(x, y) - prevSweep) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+        let p = painted.get(a0.hex);
+        if (step === null || b <= step) { p = { x, y, a: { ...a0 } }; painted.set(a0.hex, p); }
+        else if (!p) continue;
+        ({ x, y, a } = p);
+      }
+      if (Math.hypot(x, y) > opt.range * 1.02) continue;
+      const brg = (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
+      const since = ((sweepDeg - brg + 360) % 360) / 360 * SWEEP_S;
+      const glow = noSweep ? 1 : .7 + .3 * Math.exp(-since / (SWEEP_S * .45));  // planes stay bright between sweeps
+      const px = cx + x * s, py = cy - y * s;
+      const sel = selected === a.hex || (tAc && tAc.hex === a.hex), al = isAlert(a);
+      const col = al ? ALERT : P.aircraft;
+
+      if (opt.trails || sel) {  // the selected flight always shows where it has been
+        const tp = trailPts(a, sel).map(p => [cx + p[0] * s, cy - p[1] * s]).concat([[px, py]]);
+        const [tn, to] = al ? [ALERT, ALERT.map(v => v * .45)] : [P.trail_new, P.trail_old];
+        ctx.lineWidth = 1.3 * lw;
+        for (let i = 1; i < tp.length; i++) {
+          const u = i / tp.length;
+          ctx.strokeStyle = rgba(mix(to, tn, u), Math.min(1, (.6 + .4 * u) * (sel ? 1.3 : 1)));
+          ctx.beginPath(); ctx.moveTo(tp[i - 1][0], tp[i - 1][1]); ctx.lineTo(tp[i][0], tp[i][1]); ctx.stroke();
+        }
+      }
+      let hx = 0, hy = 0;
+      if (a.track != null && alt(a) !== "GND") { hx = Math.sin(a.track * Math.PI / 180); hy = -Math.cos(a.track * Math.PI / 180); }
+      if (opt.arrows && !CLEAR && a.gs && a.track != null && alt(a) !== "GND") {
+        const r = a.track * Math.PI / 180;
+        hx = Math.sin(r); hy = -Math.cos(r);
+        const f = (P.arrow_len ?? 100) / 100;  // every arrow the same length (the slider scales them all)
+        const L = Math.max(8, R * .09 * f), off = 7 * ps;
+        const bx = px + hx * off, by = py + hy * off, tx = px + hx * (L + off), ty = py + hy * (L + off);
+        const c = al ? ALERT : P.arrow, alpha = Math.min(1, (.75 + .25 * glow) * (sel ? 1.25 : 1));
+        const hl = Math.max(6, Math.min(11, L * .35));
+        ctx.strokeStyle = rgba(c, alpha); ctx.fillStyle = rgba(c, alpha); ctx.lineWidth = 2.6 * lw; ctx.lineCap = "round";
+        ctx.shadowColor = "rgba(0,0,0,.9)"; ctx.shadowBlur = 3 * lw;  // dark edge so arrows read over the map
+        ctx.beginPath(); ctx.moveTo(bx, by); ctx.lineTo(tx - hx * hl * .6, ty - hy * hl * .6); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(tx, ty);
+        for (const side of [-1, 1]) {
+          const an = r + Math.PI + side * .45;
+          ctx.lineTo(tx + Math.sin(an) * hl, ty - Math.cos(an) * hl);
+        }
+        ctx.closePath(); ctx.fill();
+        ctx.shadowBlur = 0; ctx.shadowColor = "transparent";
+        boxes.push([Math.min(bx, tx) - 4, Math.min(by, ty) - 4, Math.max(bx, tx) + 4, Math.max(by, ty) + 4]);
+      }
+      const isz = Math.max(10, R / 34) * ps, bs = CLEAR ? isz * .75 : Math.max(5, R / 80) * ps;
+      if (CLEAR) {  // little plane pointing where it's going
+        const ic = al ? ALERT : P.aircraft;
+        ctx.save(); ctx.translate(px, py);
+        if (alt(a) === "GND" || a.track == null) { ctx.fillStyle = rgba(ic, .9); ctx.fillRect(-isz * .3, -isz * .3, isz * .6, isz * .6); }
+        else {
+          ctx.rotate(a.track * Math.PI / 180); ctx.scale(isz, isz);
+          ctx.beginPath(); PLANE.forEach(([u, v], i) => i ? ctx.lineTo(u, v) : ctx.moveTo(u, v)); ctx.closePath();
+          ctx.lineWidth = 2.2 / isz; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.lineJoin = "round"; ctx.stroke();
+          ctx.fillStyle = rgba(ic, 1); ctx.fill();
+        }
+        ctx.restore();
+      } else {
+        ctx.save(); ctx.shadowColor = rgbHex(col); ctx.shadowBlur = 14 * glow * Math.min(2, ps);
+        ctx.fillStyle = rgba(col, glow);
+        ctx.beginPath();
+        if (isMil(a)) { ctx.moveTo(px, py - bs * 1.4); ctx.lineTo(px + bs * 1.4, py); ctx.lineTo(px, py + bs * 1.4); ctx.lineTo(px - bs * 1.4, py); }
+        else if (alt(a) === "GND") ctx.rect(px - bs * .8, py - bs * .8, bs * 1.6, bs * 1.6);
+        else ctx.arc(px, py, bs, 0, 7);
+        ctx.fill(); ctx.restore();
+      }
+      if (sel) { ctx.strokeStyle = rgba(col, 1); ctx.lineWidth = 1.5; ctx.strokeRect(px - bs * 3, py - bs * 3, bs * 6, bs * 6); }
+      boxes.push([px - bs - 2, py - bs - 2, px + bs + 2, py + bs + 2]);
+      hitList.push({ hex: a.hex, x: px, y: py });
+      if (opt.labels || sel) labels.push({ a, px, py, bs, col: al ? ALERT : P.label, glow, sel, hx, hy });
+    }
+    ctx.restore();
+    prevSweep = sweep;
+    if (opt.paint) for (const h of painted.keys()) if (!live.has(h)) painted.delete(h);
+
+    // aircraft labels: prefer the side away from the heading arrow
+    ctx.textAlign = "left"; ctx.textBaseline = "top";
+    for (const { a, px, py, bs, col, glow, sel, hx, hy } of labels) {
+      if (CLEAR) {  // stacked tag: callsign / type / altitude (cyan level-climbing, magenta descending), dark halo for contrast
+        const al = isAlert(a), av = alt(a), tn = typeName(a);
+        const lines = [[name(a), al ? ALERT : INK.call, true]];
+        if (tn) lines.push([tn, al ? ALERT : INK.type, false]);
+        if (av != null) lines.push([av === "GND" ? "GND" : METRIC() ? altM(av).toLocaleString("en-US") + " m" : Math.round(av).toLocaleString("en-US") + " ft",
+          al ? ALERT : av === "GND" ? INK.type : a.baro_rate < -300 ? INK.down : INK.up, false]);
+        const lf = fs * 1.25 * ls, lh = lf * 1.12, h = lh * lines.length;
+        let w = 0;
+        for (const [txt, , b] of lines) { ctx.font = sfont(lf, b); w = Math.max(w, ctx.measureText(txt).width); }
+        const left = px - bs - 6 - w, right = px + bs + 6;
+        const xs = hx > .3 ? [left, right] : [right, left];
+        const ys = [py - h / 2, hy < -.3 ? py - lh * .4 : py - h + lh * .4, hy < -.3 ? py - h + lh * .4 : py - lh * .4];
+        let spot = null;
+        for (const yy of ys) for (const xx of xs) if (!spot && onScreen(xx, yy, w, h) && !overlaps([xx, yy, xx + w, yy + h])) spot = [xx, yy];
+        if (!spot) { if (!sel) continue; spot = [xs[0], ys[0]]; }
+        boxes.push([spot[0], spot[1], spot[0] + w, spot[1] + h]);
+        const onRight = spot[0] >= px;  // text sits flush against the side facing the plane
+        ctx.textAlign = onRight ? "left" : "right"; ctx.textBaseline = "top"; ctx.lineJoin = "round";
+        const ax = onRight ? spot[0] : spot[0] + w;
+        lines.forEach(([txt, c, b], i) => {
+          ctx.font = sfont(lf, b);
+          ctx.lineWidth = Math.max(3, lf * .3); ctx.strokeStyle = "rgba(0,0,0,.85)"; ctx.strokeText(txt, ax, spot[1] + i * lh);
+          ctx.fillStyle = rgba(c, 1); ctx.fillText(txt, ax, spot[1] + i * lh);
+        });
+        if (sel) { ctx.strokeStyle = rgba(INK.call, .8); ctx.lineWidth = 1; ctx.strokeRect(spot[0] - 3, spot[1] - 2, w + 6, h + 2); }
+        ctx.textAlign = "left";
+        continue;
+      }
+      const vr = a.baro_rate > 300 ? "↑" : a.baro_rate < -300 ? "↓" : " ";
+      const l1 = name(a), l2 = `${shortAlt(a)}${vr} ${a.gs ? Math.round(METRIC() ? a.gs * 1.852 : a.gs) : ""}`;
+      const lfs = fs * 1.15 * ls;
+      ctx.font = font(lfs, true);
+      const w = Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width), h = lfs * 1.95;
+      const left = px - bs - 5 - w, right = px + bs + 5;
+      const xs = hx > .3 ? [left, right] : [right, left];
+      const ys = hy < -.3 ? [py - lfs * .2, py - lfs * 1.75] : [py - lfs * 1.75, py - lfs * .2];
+      let spot = null;
+      for (const yy of ys) for (const xx of xs) if (!spot && onScreen(xx, yy, w, h) && !overlaps([xx, yy, xx + w, yy + h])) spot = [xx, yy];
+      if (!spot) { if (!sel) continue; spot = [xs[0], ys[0]]; }
+      boxes.push([spot[0], spot[1], spot[0] + w, spot[1] + h]);
+      const lv = sel ? 1 : Math.max(.85, glow);
+      ctx.lineJoin = "round"; ctx.lineWidth = Math.max(3, lfs * .28); ctx.strokeStyle = "rgba(0,0,0,.85)";
+      ctx.strokeText(l1, spot[0], spot[1]);
+      ctx.fillStyle = rgba(col, lv); ctx.fillText(l1, spot[0], spot[1]);
+      ctx.font = font(lfs * .95, false);
+      ctx.strokeText(l2, spot[0], spot[1] + lfs * 1);
+      ctx.fillStyle = rgba(col, lv * .9); ctx.fillText(l2, spot[0], spot[1] + lfs * 1);
+    }
+
+    // place & airport names (only where free)
+    if (opt.names && data.home && curView) {
+      const lim = opt.range * .97, minPop = opt.range >= 60 ? 20000 : opt.range >= 40 ? 10000 : opt.range >= 25 ? 4000 : 0;
+      const nc = mix(P.map, [255, 255, 255], .15), na = Math.min(1, .3 + P.map_level / 100 * 1.5);
+      const put = (x, y, txt, bold, mark) => {
+        const px = cx + x * s, py = cy - y * s;
+        ctx.font = font(fs * .85, bold);
+        const w = ctx.measureText(txt).width + fs, b = [px - 3, py - fs * .55, px + w, py + fs * .55];
+        if (overlaps(b)) return;
+        boxes.push(b);
+        ctx.fillStyle = rgba(nc, na); ctx.textBaseline = "middle";
+        if (mark === "apt") { ctx.save(); ctx.strokeStyle = rgba(nc, na); ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(px, py - 4); ctx.lineTo(px + 4, py + 3); ctx.lineTo(px - 4, py + 3); ctx.closePath(); ctx.stroke(); ctx.restore(); }
+        else { ctx.beginPath(); ctx.arc(px, py, 2, 0, 7); ctx.fill(); }
+        ctx.fillText(txt, px + fs * .6, py);
+      };
+      const vts = vtList(curView, opt.range);
+      if (vts.length) {
+        const kk = Math.cos(curView.lat * Math.PI / 180), seen = new Set();
+        const xy = (la, lo) => [(lo - curView.lon) * 60 * kk, (la - curView.lat) * 60];
+        for (const d of vts) for (const ap of d.airports) {
+          if (seen.has(ap.iata)) continue; seen.add(ap.iata);
+          const [x, y] = xy(ap.lat, ap.lon); if (Math.hypot(x, y) < lim) put(x, y, ap.iata, false, "apt");
+        }
+        // bigger places first so they win any overlap; fewer small ones as the range grows
+        const order = { city: 0, town: 1, village: 2 }, maxCls = opt.range > 30 ? 0 : opt.range > 12 ? 1 : 2, list = [];
+        for (const d of vts) for (const p of d.places) {
+          if (order[p.t] > maxCls || seen.has(p.n)) continue; seen.add(p.n);
+          const [x, y] = xy(p.lat, p.lon); if (Math.hypot(x, y) < lim) list.push([order[p.t], p.r, x, y, p]);
+        }
+        list.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+        for (const [, , x, y, p] of list) put(x, y, p.n, p.t === "city", "dot");
+      } else if (basemap) {
+      const [vx, vy] = viewOffset(curView);
+      for (const ap of basemap.airports) if (Math.hypot(ap.xy[0] - vx, ap.xy[1] - vy) < lim) put(ap.xy[0] - vx, ap.xy[1] - vy, ap.iata, false, "apt");
+      for (const p of basemap.places) {
+        if (Math.hypot(p.xy[0] - vx, p.xy[1] - vy) > lim || (p.t !== "city" && p.pop < minPop)) continue;
+        put(p.xy[0] - vx, p.xy[1] - vy, p.n, p.t === "city", "dot");
+      }
+      }
+    }
+
+    // ring distance labels last, where free
+    ctx.textAlign = "left"; ctx.textBaseline = "bottom"; ctx.font = font(fs * .85);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.font = font(fs * .95, true);
+    for (const v of rings) {
+      const rr = R * v / rangeU, txt = (Math.round(v * 10) / 10) + ringName, w = ctx.measureText(txt).width;
+      const x = cx - rr, y = cy - fs * .75;
+      if (overlaps([x - w / 2, y - fs * .6, x + w / 2, y + fs * .6])) continue;
+      ctx.lineJoin = "round"; ctx.lineWidth = 3; ctx.strokeStyle = "rgba(0,0,0,.8)"; ctx.strokeText(txt, x, y);
+      ctx.fillStyle = rgba(P.grid, .85); ctx.fillText(txt, x, y);
+    }
+    ctx.textAlign = "left";
+
+    $("clock").textContent = new Date().toLocaleTimeString([], { hour12: false });
+    if (WALL_CLOCK()) {
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.font = font(fs * 1.6); ctx.fillStyle = rgba(P.text, .6);
+      ctx.fillText(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false }), cx, clockY);
+      ctx.font = font(fs * .8); ctx.fillStyle = rgba(P.text, .4);
+      ctx.fillText($("count").textContent, cx, clockY + fs * 1.4);
+    }
+    if (opt.tiles !== "off") {  // tile credit (required by the map provider)
+      ctx.font = font(Math.max(9, fs * .65)); ctx.fillStyle = rgba(P.text, .4); ctx.textBaseline = "bottom";
+      const cr = TILE_CREDIT[["water", "radar"].includes(opt.tiles) ? (hasCarto ? "carto-dark" : "dark") : opt.tiles] || "";
+      if (VIEW_WALL) { ctx.textAlign = "center"; ctx.fillText(cr, cx, creditY); }
+      else { ctx.textAlign = "right"; ctx.fillText(cr, W - 10, H - 8); }
+      ctx.textAlign = "left";
+    }
+    const shade = nightNow() ? String(1 - wcfg.dim / 100) : "0";
+    if ($("nightShade").style.opacity !== shade) $("nightShade").style.opacity = shade;
+    if (FRAME() && wcfg.frame_guides) {  // line-up aid: where the porthole should be, plus its centre
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.strokeStyle = "#ff3b3b"; ctx.lineWidth = 3; ctx.setLineDash([12, 10]);
+      ctx.beginPath(); ctx.arc(cx, cy, R - 1.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(cx - 20, cy); ctx.lineTo(cx + 20, cy); ctx.moveTo(cx, cy - 20); ctx.lineTo(cx, cy + 20); ctx.stroke();
+    }
+    requestAnimationFrame(draw);
+  }
+
+  // ---------- panel ----------
+  function sortedInRange() {
+    const t = now();
+    return data.aircraft.map(a => { const [x, y] = pos(a, t); return { a, d: Math.hypot(x, y) }; })
+      .filter(o => o.d <= opt.range).sort((p, q) => (isAlert(q.a) - isAlert(p.a)) || p.d - q.d);
+  }
+  function loadRoute(cs, lat, lon, track) {
+    if (!cs || cs in routes) return;
+    routes[cs] = null;
+    fetch("api/route/" + encodeURIComponent(cs) + (lat != null ? `?lat=${lat.toFixed(4)}&lon=${lon.toFixed(4)}` + (track != null ? `&track=${Math.round(track)}` : "") : "")).then(r => r.json()).then(j => { routes[cs] = j; updatePanel(); }).catch(() => {});
+  }
+  function updatePanel() {
+    if (!data.home) return;
+    const rows = sortedInRange();
+    $("count").textContent = `${rows.length} TGT · ${opt.range}NM`;
+    if (selected && !data.aircraft.some(a => a.hex === selected)) selected = null;
+    // "nearest" means nearest in the air; planes on the ground still show on the scope and in the list
+    const air = rows.find(r => alt(r.a) !== "GND");
+    const ti = trackInfo();
+    const tapped = selected ? findAc(selected) : null;
+    const focus = tapped || (ti && ti.ac ? ti.ac : air && air.a);
+    const det = $("detail");
+    if (ti && !ti.ac) det.innerHTML = `<h2>${esc(trackQ())}<button class="stopTrack" style="float:right;font-size:.42em;padding:.35em .8em;margin-top:.35em;letter-spacing:.1em">STOP TRACKING</button></h2><div class="route muted">TRACKING</div>
+      <div class="muted sub">${ti.searching ? "looking for it… (it has to be in the air and broadcasting)" : "not found right now"}</div>`;
+    else if (!focus) det.innerHTML = `<span class="muted">${rows.length ? "NOTHING IN THE AIR NEARBY" : "NO TARGETS IN RANGE"}</span>`;
+    else {
+      const a = focus, [x, y] = pos(a, now()), d = Math.hypot(x, y), b = (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
+      // the "nearest" plane changes a lot; only look its route up (FR24 credits) once it has stayed nearest for 15 s
+      if (a.hex !== nearHex) { nearHex = a.hex; nearSince = Date.now(); }
+      const picked = selected === a.hex || (ti && ti.ac && ti.ac.hex === a.hex);
+      if (picked || Date.now() - nearSince > 15000 || a.flight in routes) loadRoute(a.flight, a.lat, a.lon, a.track);
+      const rt = routes[a.flight];
+      const ap = p => p && (p.iata_code || p.icao_code);
+      const hasRt = !!(rt && rt.origin), doubt = hasRt && rt.plausible === false;
+      const routeTxt = hasRt ? `${ap(rt.origin)} → ${ap(rt.destination)}${doubt ? " ?" : ""}` : "";
+      const routeSub = doubt ? "route on file doesn't match position" : !hasRt ? (a.flight && rt == null ? "looking up route…" : "no route on file") : "";
+      const ft = picked || Date.now() - nearSince > 15000 ? flightTimes(a, hasRt && !doubt ? rt : null) : {};
+      const place = p => `<span title="${esc(p.name || "")}" ${doubt ? 'class="muted"' : ""}>${esc(ap(p))} <span class="muted">${esc(p.municipality || p.name || "")}</span></span>`;
+      det.innerHTML = `
+        <h2 style="${isAlert(a) ? "color:var(--alert)" : ""}">${esc(name(a))}${isAlert(a) ? " ⚠ " + esc(a.squawk) : ""}${ti && ti.ac && ti.ac.hex === a.hex ? ` <span class="muted" style="font-size:.45em;letter-spacing:.12em;vertical-align:middle">● TRACKING${ti.lost_s > 60 ? " · signal lost " + Math.round(ti.lost_s / 60) + " min ago" : ""}</span><button class="stopTrack" style="float:right;font-size:.42em;padding:.35em .8em;margin-top:.35em;letter-spacing:.1em">STOP TRACKING</button>` : ""}</h2>
+        <div class="route${doubt ? " muted" : ""}">${esc(routeTxt) || '<span class="muted">' + (ti && ti.ac && ti.ac.hex === a.hex ? "TRACKING" : selected ? "" : "NEAREST") + "</span>"}</div>
+        <div class="muted sub" style="margin:-6px 0 8px">${esc(routeSub) || "&nbsp;"}</div>
+        <div class="grid">
+          <span>FROM</span><span>${hasRt ? place(rt.origin) : "—"}${ft.dep ? ` <span class="muted">dep</span> ${ft.dep}` : ""}</span>
+          <span>TO</span><span>${hasRt ? place(rt.destination) : "—"}${ft.arr && hasRt && !doubt ? ` <span class="muted">arr</span> ${ft.arr}` : ""}</span>
+          <span>TYPE</span><span>${esc(a.desc || a.t || "—")}</span>
+          ${rt && rt.airline ? `<span>OPER</span><span>${esc(rt.airline)}</span>` : a.ownOp ? `<span>OWNER</span><span>${esc(a.ownOp)}</span>` : `<span>OPER</span><span>—</span>`}
+          <span>REG</span><span>${esc(a.r || "—")} <span class="muted">${esc(a.hex.toUpperCase())}</span></span>
+          <span>ALT</span><span>${esc(fmtAlt(a))}${a.baro_rate ? ` <span class="muted">${fmtVs(a.baro_rate)}</span>` : ""}</span>
+          <span>SPD</span><span>${fmtSpd(a.gs)} <span class="muted">HDG ${a.track != null ? String(Math.round(a.track)).padStart(3, "0") : "—"}</span></span>
+          <span>POS</span><span>${d.toFixed(1)} nm ${card(b)} <span class="muted">${String(Math.round(b)).padStart(3, "0")}°</span></span>
+          <span>SQWK</span><span>${esc(a.squawk || "—")}</span>
+        </div>`;
+    }
+    $("tbl").innerHTML = rows.slice(0, 30).map(({ a, d }) => `
+      <tr data-hex="${esc(a.hex)}" class="${a.hex === (focus && focus.hex) ? "sel" : ""} ${isAlert(a) ? "alert" : ""}">
+        <td>${esc(name(a))}</td><td class="muted">${esc(a.t || "")}</td>
+        <td class="r">${shortAlt(a)}</td><td class="r muted">${d.toFixed(1)}</td></tr>`).join("");
+  }
+  // ---------- flight card for the wall (FlightScnr-style): photo, route, route map, time remaining ----------
+  const photos = {};
+  function photoFor(a) {
+    if (!(a.hex in photos)) {
+      photos[a.hex] = null;
+      fetch(`api/photo/${a.hex}` + (a.r ? "?reg=" + encodeURIComponent(a.r) : "")).then(r => r.json())
+        .then(p => { photos[a.hex] = p && p.src ? p : {}; fdSig = ""; }).catch(() => { photos[a.hex] = {}; });
+    }
+    return photos[a.hex];
+  }
+  // departure: when this leg's history starts (it left the ground there, or was first seen); arrival: FR24's ETA, else estimated
+  const hhmm = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  function flightTimes(a, rt) {
+    const pts = fullTrack(a), first = pts && pts.length ? pts[0][0] : null;
+    const dep = first && now() - first < 20 * 3600 && now() - first > 60 ? first : null;
+    let arr = null, est = false;
+    const fr = rt && rt.eta ? Date.parse(rt.eta) / 1000 : NaN;
+    if (fr > now() - 600) arr = fr;
+    else if (rt && rt.destination && rt.destination.lat != null && a.gs > 40 && alt(a) !== "GND") {
+      arr = now() + gcDist(a.lat, a.lon, rt.destination.lat, rt.destination.lon) / a.gs * 3600; est = true;
+    }
+    return { dep: dep && hhmm(dep), arr: arr && hhmm(arr) + (est ? " est" : "") };
+  }
+  const gcDist = (la1, lo1, la2, lo2) => {  // nm
+    const D = Math.PI / 180, h = Math.sin((la2 - la1) * D / 2) ** 2 + Math.cos(la1 * D) * Math.cos(la2 * D) * Math.sin((lo2 - lo1) * D / 2) ** 2;
+    return 2 * 3440.065 * Math.asin(Math.sqrt(h));
+  };
+  function gcPath(la1, lo1, la2, lo2, n) {  // points along the great circle
+    const D = Math.PI / 180, v = (la, lo) => [Math.cos(la * D) * Math.cos(lo * D), Math.cos(la * D) * Math.sin(lo * D), Math.sin(la * D)];
+    const A = v(la1, lo1), B = v(la2, lo2), om = Math.acos(Math.min(1, Math.max(-1, A[0] * B[0] + A[1] * B[1] + A[2] * B[2]))), out = [];
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, s1 = om < 1e-6 ? 1 - t : Math.sin((1 - t) * om) / Math.sin(om), s2 = om < 1e-6 ? t : Math.sin(t * om) / Math.sin(om);
+      const x = s1 * A[0] + s2 * B[0], y = s1 * A[1] + s2 * B[1], z = s1 * A[2] + s2 * B[2];
+      out.push([Math.atan2(z, Math.hypot(x, y)) / D, Math.atan2(y, x) / D]);
+    }
+    return out;
+  }
+  function nearPlace(la, lo) {  // nearest town/city from the vector map tiles (zoom 8)
+    const z = 8, n = 2 ** z, D = Math.PI / 180;
+    const x = Math.floor((lo + 180) / 360 * n), y = Math.floor((1 - Math.log(Math.tan(la * D) + 1 / Math.cos(la * D)) / Math.PI) / 2 * n);
+    let best = null, bd = 40;
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      const t = vtGet(z, (x + dx + n) % n, y + dy); if (!t.d) continue;
+      for (const p of t.d.places) { if (p.t === "village") continue; const d = gcDist(la, lo, p.lat, p.lon); if (d < bd) { bd = d; best = p.n; } }
+    }
+    return best;
+  }
+  const titleCase = s => String(s || "").toLowerCase().replace(/\b([a-z])/g, c => c.toUpperCase()).replace(/\b(Ii|Iii|Iv)\b/g, m => m.toUpperCase());
+  let fdSig = "";
+  function flightCard(det, a, rt, ti, routeKnown, inPanel) {
+    const ph = photoFor(a), tracking = ti && ti.ac;
+    const apTxt = p => `${esc(p.iata_code || p.icao_code || "?")}, ${esc(p.municipality || p.name || "")}`;
+    const sig = [a.hex, a.flight, rt ? apTxt(rt.origin) + apTxt(rt.destination) : routeKnown, ph ? ph.src || "none" : "wait", tracking, ti && ti.lost_s > 60].join("|");
+    if (sig !== fdSig || !det.querySelector(".fd")) {
+      fdSig = sig;
+      const stop = !inPanel && (tracking || ti) ? `<button class="stopTrack" style="font-size:.55em;padding:.3em .8em;letter-spacing:.1em;align-self:flex-start;margin-top:.2em">STOP TRACKING</button>` : "";
+      det.innerHTML = `<div class="fd">
+        <div class="fd-photo" style="${ph && ph.src ? `background-image:url('${esc(ph.src)}')` : ""}">${ph && ph.src ? `<span class="cr">© ${esc(ph.photographer || "")} · planespotters.net</span>` : `<div class="np">✈</div>`}</div>
+        <div class="fd-id">
+          <div class="fd-cs" style="${isAlert(a) ? "color:var(--alert)" : ""}">${esc(name(a))}${isAlert(a) ? " ⚠ " + esc(a.squawk) : ""}</div>
+          <div>${esc((rt && rt.airline) || titleCase(a.ownOp) || "")}</div>
+          <div class="muted">${esc(TYPE_NAMES[a.t] ? TYPE_NAMES[a.t] : titleCase(a.desc) || a.t || "")}</div>
+          <div class="muted" style="font-size:.85em">${tracking ? "● TRACKING" + (ti.lost_s > 60 ? " · signal lost" : "") : selected === a.hex ? "SELECTED" : "NEAREST"}${a.r ? " · " + esc(a.r) : ""}</div>
+          ${stop}
+        </div>
+        <div class="fd-route">${rt ? `${apTxt(rt.origin)} <span class="muted">›</span> ${apTxt(rt.destination)}` : `<span class="muted">${routeKnown ? "route unknown" : "looking up route…"}</span>`}</div>
+        <canvas class="fd-map"></canvas>
+        <div class="fd-eta"></div>
+        <div class="fd-stats"></div>
+      </div>`;
+    }
+    // live parts, every second
+    const left = rt && rt.destination.lat != null ? gcDist(a.lat, a.lon, rt.destination.lat, rt.destination.lon) : null;
+    const air = alt(a) !== "GND" && a.gs > 40;
+    let eta = "";
+    if (left != null && air) { const hrs = left / a.gs, h = Math.floor(hrs), m = Math.round((hrs - h) * 60); eta = `Estimated time remaining <b>${h}:${String(m === 60 ? 0 : m).padStart(2, "0")}</b>`; }
+    else if (alt(a) === "GND") eta = "On the ground";
+    const ft = flightTimes(a, rt);
+    const times = [ft.dep ? `Departed <b>${ft.dep}</b>` : "", ft.arr && rt ? `Arrives <b>${ft.arr}</b>` : ""].filter(Boolean).join(" · ");
+    det.querySelector(".fd-eta").innerHTML = (times ? times + "<br>" : "") + (eta || (times ? "" : "&nbsp;"));
+    const near = nearPlace(a.lat, a.lon);
+    const dist = left == null ? "" : METRIC() ? Math.round(left * 1.852).toLocaleString("en-US") + " km left" : Math.round(left).toLocaleString("en-US") + " nm left";
+    det.querySelector(".fd-stats").textContent = [dist, near ? "near " + near : "", fmtAlt(a), fmtSpd(a.gs)].filter(Boolean).join(" · ");
+    drawRouteMap(det.querySelector(".fd-map"), a, rt);
+  }
+  function drawRouteMap(cv, a, rt) {
+    if (!cv) return;
+    const w = cv.clientWidth, h = cv.clientHeight, r2 = Math.min(2, window.devicePixelRatio || 1);
+    if (!w || !h) return;
+    if (cv.width !== Math.round(w * r2)) { cv.width = Math.round(w * r2); cv.height = Math.round(h * r2); }
+    const g = cv.getContext("2d"); g.setTransform(r2, 0, 0, r2, 0, 0);
+    const D = Math.PI / 180, MX = lo => (lo + 180) / 360, MY = la => (1 - Math.log(Math.tan(la * D) + 1 / Math.cos(la * D)) / Math.PI) / 2;
+    // points to fit: origin, plane, destination (longitudes unwrapped around the plane so the date line doesn't break the line)
+    const unwrap = lo => { while (lo - a.lon > 180) lo -= 360; while (lo - a.lon < -180) lo += 360; return lo; };
+    const pts = [[a.lat, a.lon]];
+    if (rt) pts.push([rt.origin.lat, unwrap(rt.origin.lon)], [rt.destination.lat, unwrap(rt.destination.lon)]);
+    const pathA = rt ? gcPath(rt.origin.lat, rt.origin.lon, a.lat, a.lon, 48).map(([la, lo]) => [la, unwrap(lo)]) : [];
+    const pathB = rt ? gcPath(a.lat, a.lon, rt.destination.lat, rt.destination.lon, 48).map(([la, lo]) => [la, unwrap(lo)]) : [];
+    const all = pts.concat(pathA, pathB);
+    let x0 = Math.min(...all.map(p => MX(p[1]))), x1 = Math.max(...all.map(p => MX(p[1])));
+    let y0 = Math.min(...all.map(p => MY(p[0]))), y1 = Math.max(...all.map(p => MY(p[0])));
+    if (!rt) { const sp = 2.5 / 360; x0 -= sp; x1 += sp; y0 -= sp * .6; y1 += sp * .6; }
+    const padX = (x1 - x0) * .12 + 1e-4, padY = (y1 - y0) * .2 + 1e-4;
+    x0 -= padX; x1 += padX; y0 -= padY; y1 += padY;
+    const sc = Math.min(w / (x1 - x0), h / (y1 - y0)), cxw = (x0 + x1) / 2, cyw = (y0 + y1) / 2;
+    const PX = (la, lo) => [w / 2 + (MX(lo) - cxw) * sc, h / 2 + (MY(la) - cyw) * sc];
+    g.fillStyle = "#0b1a29"; g.fillRect(0, 0, w, h);
+    // background: same navy-land / blue-water treatment as the radar
+    const src = hasCarto ? "carto-dark" : "dark", z = Math.max(1, Math.min(10, Math.round(Math.log2(sc * r2 / 256)))), n = 2 ** z;
+    const tx0 = Math.floor((cxw - w / 2 / sc) * n), tx1 = Math.floor((cxw + w / 2 / sc) * n);
+    const ty0 = Math.max(0, Math.floor((cyw - h / 2 / sc) * n)), ty1 = Math.min(n - 1, Math.floor((cyw + h / 2 / sc) * n));
+    const tsz = sc / n, wcv = document.createElement("canvas"); wcv.width = cv.width; wcv.height = cv.height;
+    const wg = wcv.getContext("2d"); wg.setTransform(r2, 0, 0, r2, 0, 0);
+    if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) <= 60) for (let tx = tx0; tx <= tx1; tx++) for (let ty = ty0; ty <= ty1; ty++) {
+      const tl = tileImg(src, z, ((tx % n) + n) % n, ty, false);
+      const bx = w / 2 + (tx / n - cxw) * sc, by = h / 2 + (ty / n - cyw) * sc;
+      if (tl.ok) { g.globalAlpha = .9; g.drawImage(tl.img, bx, by, tsz + .5, tsz + .5); g.globalAlpha = 1; wg.drawImage(waterMask(tl, src), bx, by, tsz + .5, tsz + .5); }
+    }
+    g.globalCompositeOperation = "color"; g.fillStyle = "#2f5d85"; g.fillRect(0, 0, w, h); g.globalCompositeOperation = "source-over";
+    wg.globalCompositeOperation = "source-in"; wg.fillStyle = "#5bb8ec"; wg.fillRect(0, 0, w, h);
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = .85; g.drawImage(wcv, 0, 0); g.globalAlpha = 1; g.setTransform(r2, 0, 0, r2, 0, 0);
+    // route: flown part solid, the rest dashed
+    const line = (path, dash) => { g.setLineDash(dash); g.beginPath(); path.forEach(([la, lo], i) => { const [X, Y] = PX(la, lo); i ? g.lineTo(X, Y) : g.moveTo(X, Y); }); g.stroke(); g.setLineDash([]); };
+    g.strokeStyle = rgbHex(P.grid); g.lineWidth = 2.2; g.lineCap = "round";
+    if (rt) { line(pathA, []); line(pathB, [5, 5]); }
+    g.font = `600 ${Math.max(10, h * .13)}px Montserrat, "Share Tech Mono", sans-serif`; g.textBaseline = "middle";
+    if (rt) for (const p of [rt.origin, rt.destination]) {
+      const [X, Y] = PX(p.lat, unwrap(p.lon));
+      g.fillStyle = "#0b1a29"; g.strokeStyle = rgbHex(P.text); g.lineWidth = 1.5; g.beginPath(); g.arc(X, Y, 4, 0, 7); g.fill(); g.stroke();
+      const t = p.iata_code || p.icao_code || "", tw = g.measureText(t).width, lx = X + 8 + tw > w - 4 ? X - 8 - tw : X + 8;
+      g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,.8)"; g.strokeText(t, lx, Y - 1); g.fillStyle = "#fff"; g.fillText(t, lx, Y - 1);
+    }
+    // the plane, pointing along its track
+    const [PXp, PYp] = PX(a.lat, a.lon), isz = Math.max(8, h * .11);
+    g.save(); g.translate(PXp, PYp); g.rotate((a.track || 0) * D); g.scale(isz, isz);
+    g.beginPath(); PLANE.forEach(([u, v], i) => i ? g.lineTo(u, v) : g.moveTo(u, v)); g.closePath();
+    g.lineWidth = 2 / isz; g.strokeStyle = "rgba(0,0,0,.85)"; g.stroke(); g.fillStyle = rgbHex(P.aircraft); g.fill(); g.restore();
+  }
+  setInterval(() => { updatePanel(); renderOv(); }, 1000);
+  $("detail").addEventListener("click", e => {
+    if (!e.target.classList.contains("stopTrack")) return;
+    const name = WALL ? WALL_NAME : editName; if (!name) return;
+    wcfg.track = ""; updatePanel();  // back to home right away; the server confirms to every screen
+    fetch("api/display/" + name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ track: "" }) }).catch(() => {});
+    if (EDIT && document.body.classList.contains("settings")) buildSettings();
+  });
+
+  // ---------- settings panel ----------
+  function wallParts() {  // pieces of the wall editor, laid out in tabs by buildSettings
+    if (!editName) return null;
+    const d = wcfg, w = editList.find(x => x.name === editName) || {};
+    const hrs = sel => Array.from({ length: 24 }, (_, i) => `<option value="${i}" ${i === sel ? "selected" : ""}>${String(i).padStart(2, "0")}:00</option>`).join("");
+    const sl = (k, lbl, min, max, step, unit) => `<div class="row"><label>${lbl} <span class="val mod" id="wv_${k}">${d[k]}${unit}</span></label>
+      <input type="range" data-w="${k}" data-u="${unit}" min="${min}" max="${max}" step="${step}" value="${d[k]}"><span></span></div>`;
+    const ck = (k, lbl) => `<label><input type="checkbox" data-w="${k}" ${d[k] ? "checked" : ""}>${lbl}</label>`;
+    const nud = (k, lbl) => `<div class="row nud"><label>${lbl}</label><button data-fn="${k}" data-d="-1">−</button><span class="val" id="fn_${k}">${d[k]} px</span><button data-fn="${k}" data-d="1">+</button></div>`;
+    const inp = `font:inherit;min-width:0;color:var(--fg);background:transparent;border:1px solid rgba(var(--fg-rgb),.4);padding:5px 8px`;
+    return {
+      head: `<div class="ehead">${editList.length > 1 ? `<select id="wName">${editList.map(x => `<option ${x.name === editName ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>` : `<b>${esc(editName.toUpperCase())}</b>`}
+        <span id="wStat" class="muted">${wallStatus(w)}</span></div>`,
+      track: `<h3>TRACK A PLANE</h3><div class="row" style="grid-template-columns:1fr auto auto">
+        <input type="text" id="wTrackIn" value="${esc(d.track || "")}" placeholder="DAL707, N824MD…" maxlength="10" autocomplete="off" spellcheck="false" style="${inp};text-transform:uppercase">
+        <button id="wTrack">TRACK</button><button id="wUntrack" ${d.track ? "" : "disabled"}>STOP</button></div>
+        <div class="muted hint" id="wTrackMsg">${d.track ? "Following " + esc(d.track) + "." : "Callsign, tail number or hex code."}</div>`,
+      range: `<h3>VIEW</h3>${sl("range", "Range", 2, 60, 1, " nm")}`,
+      screen: `<h3>SCREEN</h3><div class="toggles">${ck("info", "Info panel")}${ck("info_below", "Info below the radar")}${ck("clock", "Clock in radar")}${ck("touch", "Allow touch")}</div>
+        ${sl("fps", "Frame rate", 5, 60, 5, " fps")}`,
+      night: `<h3>NIGHT</h3><div class="toggles" style="grid-template-columns:1fr">${ck("night", "Dim the screen at night")}</div>
+        ${d.night ? `<div class="row" style="grid-template-columns:auto auto auto 1fr"><label>From</label><select data-w="night_from">${hrs(d.night_from)}</select><label>to</label><select data-w="night_to">${hrs(d.night_to)}</select></div>
+        ${sl("dim", "Brightness", 5, 100, 5, "%")}` : ""}`,
+      frame: `<h3>CONSOLE FACEPLATE</h3><div class="toggles">${ck("frame", "Fit to faceplate")}${d.frame ? ck("frame_guides", "Line-up guides") : ""}</div>
+        ${d.frame ? `<div class="muted hint">Turn on the guides, then nudge each edge until the red lines sit just inside the windows. Sizes are in screen pixels.</div>
+        <div class="row" style="grid-template-columns:auto 1fr"><label>Step</label><div class="seg">${[1, 5, 20].map(n => `<button data-fstep="${n}" class="${n === fStep ? "on" : ""}">${n} px</button>`).join("")}</div></div>
+        <h3>PORTHOLE</h3>${nud("fc_x", "Centre ← →")}${nud("fc_y", "Centre ↑ ↓")}${nud("fc_r", "Radius")}
+        <h3>INFO SLOT</h3>${nud("fs_x", "Left edge")}${nud("fs_w", "Width")}${nud("fs_y", "Top edge")}${nud("fs_h", "Height")}
+        <div class="row" style="grid-template-columns:1fr;margin-top:8px"><button id="wFrameReset">RESET TO MEASURED SIZES</button></div>` : ""}`,
+      manage: `<h3>THIS DISPLAY</h3><div class="toggles" style="grid-template-columns:1fr">${ck("sync", "Copy the look from the full radar page")}</div>
+        <div class="row" style="grid-template-columns:1fr auto"><a href="radar" style="color:var(--fg)">Open the full radar page</a><button id="wForget">FORGET DISPLAY</button></div>`,
+    };
+  }
+  const wallStatus = w => w.online ? "● online" : w.seen ? "○ offline · seen " + new Date(w.seen * 1000).toLocaleString([], { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "○ offline";
+  function editMessage(m) {
+    const i = editList.findIndex(w => w.name === m.name);
+    if (i < 0) editList.push(m); else editList[i] = m;
+    if (!editName) { selectEdit(m.name); return; }
+    if (m.name !== editName) return;
+    const st = $("wStat"); if (st) st.textContent = wallStatus(m);
+    if (Date.now() - lastEditPush > 1500) {  // a change made somewhere else (another phone, or this wall's own page)
+      applyWall(m.settings);
+      if (document.body.classList.contains("settings") && !pk.key && !$("settings").contains(document.activeElement)) buildSettings();
+    }
+  }
+  function selectEdit(name) {
+    const w = editList.find(x => x.name === name);
+    editName = w ? w.name : null;
+    if (editName) history.replaceState(null, "", location.pathname + "?name=" + encodeURIComponent(editName));
+    booted = false;
+    if (w) applyWall(w.settings);
+    booted = true;
+    buildSettings();
+  }
+  function loadEdit() {
+    document.title = "Wall settings";
+    fetch("api/displays").then(r => r.json()).then(l => {
+      editList = Array.isArray(l) ? l : [];
+      const want = editList.find(x => x.name === editName) || editList[0];
+      toggleSettings(true);
+      selectEdit(want ? want.name : null);
+    }).catch(() => { booted = true; toggleSettings(true); });
+  }
+
+  let eTab = store.get("etab", "wall"), fStep = store.get("fstep", 5), fPend = {}, fTimer = null;
+  const openGroups = new Set();
+  function buildSettings() {
+    const raw = P.raw, inp = "font:inherit;min-width:0;color:var(--fg);background:transparent;border:1px solid rgba(var(--fg-rgb),.4);padding:3px 6px";
+    const loc = `<h3>LOCATION</h3><div id="locCur" class="muted"></div>
+      <div class="sync" style="margin-top:6px"><input type="text" id="locQ" placeholder="Town, address, or lat, lon" style="flex:1;min-width:0">
+      <button id="locGo">SEARCH</button><button id="locMe" title="Use this device's location (needs https)">HERE</button></div>
+      <div id="locRes"></div>`;
+    const kb = k => EDIT ? "" : ` <kbd>${k}</kbd>`;  // keyboard hints only where there's a keyboard
+    const theme = `<h3>THEME</h3><div class="row"><select id="sTheme">${Object.keys(THEMES).map(n => `<option ${n === opt.theme ? "selected" : ""}>${n}</option>`).join("")}</select>
+      <span></span>${EDIT ? "" : `<button id="sResetAll" title="Clear all custom colours">RESET ALL</button>`}</div>
+      <div class="row"><label>Style${kb("s")}</label><select id="sStyle"><option value="classic" ${opt.style === "classic" ? "selected" : ""}>classic (glowing blips)</option>
+        <option value="clear" ${opt.style === "clear" ? "selected" : ""}>clear (plane icons, colour tags)</option></select><span></span></div>`;
+    const presetPick = `<div class="row" style="grid-template-columns:1fr auto${EDIT ? "" : " auto auto"}"><select id="pSel"><option value="">loading…</option></select><button id="pApply">APPLY</button>${EDIT ? "" : `<button id="pUpd" title="Save the current look into the selected preset">UPDATE</button><button id="pDel">DELETE</button>`}</div>`;
+    const presetSave = `${EDIT ? `<div class="row" style="grid-template-columns:1fr auto auto"><span class="muted">Selected preset</span><button id="pUpd" title="Save the current look into the selected preset">UPDATE</button><button id="pDel">DELETE</button></div>` : ""}
+      <div class="row" style="grid-template-columns:1fr auto"><input type="text" id="pName" maxlength="40" placeholder="name for the current look" autocomplete="off" style="${inp}"><button id="pSave">SAVE NEW</button></div>
+      <div class="muted hint" id="pMsg"></div>`;
+    const map = `<div class="row"><label>Background map${kb("b")}</label><select id="sTiles">${TILES.map(t => `<option value="${t}" ${t === opt.tiles ? "selected" : ""}>${TILE_NAMES[t]}</option>`).join("")}</select><span></span></div>
+      <div class="row"><label>Units</label><select id="sUnits"><option value="aviation" ${opt.units === "aviation" ? "selected" : ""}>aviation (ft, kt)</option>
+        <option value="metric" ${opt.units === "metric" ? "selected" : ""}>metric (m, km/h)</option></select><span></span></div>`;
+    const keys = `<div class="row"><label>CARTO key <span class="mod" id="ckHint">…</span></label><input type="password" id="ckIn" placeholder="paste key" autocomplete="off" style="${inp};width:120px"><button id="ckSave">SAVE</button></div>
+      <div class="muted hint" id="ckMsg">Optional. Only needed for the CARTO background maps.</div>
+      <div class="row"><label>FR24 key (optional) <span class="mod" id="frHint">…</span></label><input type="password" id="frIn" placeholder="paste token" autocomplete="off" style="${inp};width:120px"><button id="frSave">SAVE</button></div>
+      <div class="muted hint" id="frMsg">Without a key, routes come from free databases, which are sometimes out of date. A Flightradar24 key gives live routes.</div>`;
+    const show = `<h3>SHOW</h3><div class="toggles">${TOGGLES.map(([k, l, key]) => `<label><input type="checkbox" data-t="${k}" ${opt[k] ? "checked" : ""}>${l}${kb(key)}</label>`).join("")}</div>`;
+    let colours = "";
+    for (const [group, fields] of FIELDS) {
+      let g = "";
+      for (const [k, label, kind] of fields) {
+        const custom = k in opt.colors ? "custom" : "";
+        const ctl = kind === "color" ? `<button class="sw" data-c="${k}" style="background:${raw[k]}" title="${raw[k]}"></button>`
+          : `<input type="range" data-k="${k}" min="${SLIDERS[kind][0]}" max="${SLIDERS[kind][1]}" step="${SLIDERS[kind][2]}" value="${raw[k]}">`;
+        g += `<div class="row ${custom}"><label>${label} ${kind !== "color" ? `<span class="val mod" id="v_${k}">${SLIDERS[kind][3](raw[k])}</span>` : ""}</label>${ctl}<button class="rs" data-r="${k}" title="Reset to theme">↺</button></div>`;
+        if (k === "wake_length") g += `<div class="preview" id="pvWake"></div>`;
+        if (k === "trail_old") g += `<div class="preview" id="pvTrail"></div>`;
+      }
+      colours += EDIT ? `<details class="grp" data-g="${esc(group)}" ${openGroups.has(group) ? "open" : ""}><summary>${group.toUpperCase()}</summary>${g}</details>` : `<h3>${group.toUpperCase()}</h3>${g}`;
+    }
+    let h;
+    if (EDIT) {
+      const w = wallParts();
+      if (!w) { $("settings").innerHTML = `<h3>WALL DISPLAY</h3><div class="muted">No wall displays yet. Open <b>${esc(location.origin)}/wall</b> on the tablet and it will show up here.</div>`; return; }
+      const own = !wcfg.sync, follow = `<div class="muted" style="margin-top:14px">This wall copies its look from the full radar page. Untick that in Setup to give it its own.</div>`;
+      const tabs = [["wall", "WALL"], ["look", "LOOK"], ["colours", "COLOURS"], ["console", "CONSOLE"], ["setup", "SETUP"]];
+      if (!tabs.some(t => t[0] === eTab)) eTab = "wall";
+      const body = {
+        wall: w.track + w.range + loc,
+        look: own ? `<h3>PRESET</h3>${presetPick}` + theme + `<h3>MAP</h3>${map}` + show
+          + `<details class="grp" ${openGroups.has("_presets") ? "open" : ""} data-g="_presets"><summary>SAVE OR CHANGE PRESETS</summary>${presetSave}</details>` : follow,
+        colours: own ? `<div class="row" style="grid-template-columns:1fr auto"><span class="muted hint">Tap a group to open it. ↺ puts one colour back to the theme.</span><button id="sResetAll">RESET ALL</button></div>` + colours : follow,
+        console: w.frame,
+        setup: w.screen + w.night + `<h3>FLIGHT ROUTES &amp; MAPS</h3>${keys}` + w.manage,
+      };
+      h = w.head + `<div class="etabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === eTab ? "on" : ""}">${l}</button>`).join("")}</div>`
+        + `<div class="epane">${body[eTab]}</div>`;
+    } else {
+      h = loc + `
+      <h3>SYNC</h3><div class="toggles" style="grid-template-columns:1fr"><label><input type="checkbox" id="sSync" ${syncOn ? "checked" : ""}>Sync settings across all devices &amp; terminals</label></div>
+      <div class="note muted" id="sNote" style="font-size:.85em;margin-top:4px"></div>${urlLocked.size ? `<div class="muted" style="font-size:.85em">set by this page's URL (stays local): ${[...urlLocked].join(", ")}</div>` : ""}
+      <h3>WALL DISPLAYS</h3><div class="muted" style="font-size:.9em">Wall screens have their own settings page: <a href="./" style="color:var(--fg)">${esc(location.origin)}/</a></div>`
+        + theme + `<h3>PRESETS</h3>` + presetPick + presetSave + `<h3>&nbsp;</h3>` + map + keys + show + colours;
+    }
+    const sc = $("settings").scrollTop;
+    $("settings").innerHTML = h;
+    $("settings").scrollTop = sc;
+    loadPresets();
+    if ($("ckHint")) fetch("api/keys").then(r => r.json()).then(showKeys).catch(() => {});
+    previews();
+    syncNote();
+    locStatus();
+  }
+  $("settings").addEventListener("toggle", e => { const g = e.target.dataset && e.target.dataset.g; if (g) { if (e.target.open) openGroups.add(g); else openGroups.delete(g); } }, true);
+  function previews() {
+    const pw = $("pvWake"), pt = $("pvTrail");
+    if (pw) {
+      const stops = [];
+      for (let i = 0; i <= 10; i++) { const u = i / 10; stops.push(`${rgba(mix(P.wake_front, P.wake_back, Math.pow(u, .6)), P.wake_opacity / 100 * Math.pow(1 - u, 1.2))} ${u * 100}%`); }
+      pw.style.background = `linear-gradient(90deg, ${stops.join(",")}), ${rgba(P.fill, P.fill_opacity / 100)}`;
+    }
+    if (pt) pt.style.background = `linear-gradient(90deg, ${P.raw.trail_old}, ${P.raw.trail_new})`;
+  }
+  const setColor = (k, v) => { opt.colors[k] = v; save("colors"); applyPalette(); };
+  $("settings").addEventListener("input", e => {
+    if (e.target.dataset.w) { const v = $("wv_" + e.target.dataset.w); if (v) v.textContent = e.target.value + e.target.dataset.u; return; }
+    const k = e.target.dataset.k;
+    if (!k) return;
+    const v = e.target.type === "range" ? +e.target.value : e.target.value;
+    setColor(k, v);
+    const vl = $("v_" + k); if (vl) vl.textContent = SLIDERS[KIND[k]][3](v);
+    e.target.closest(".row").classList.add("custom");
+    previews();
+  });
+  $("settings").addEventListener("change", e => {
+    if (e.target.id === "wName") { selectEdit(e.target.value); return; }
+    if (e.target.dataset.w === "frame") { wcfg.frame = e.target.checked; pushEdit({ frame: wcfg.frame }).then(buildSettings); return; }
+    if (e.target.dataset.w) {
+      const t = e.target, k = t.dataset.w, v = t.type === "checkbox" ? t.checked : +t.value;
+      wcfg[k] = v;
+      if (k === "range") { applyingRemote = true; try { setRange(v); } finally { applyingRemote = false; } }
+      const body = { [k]: v };
+      if (k === "sync" && !v) { const look = { colors: opt.colors }; for (const s of SYNC_KEYS) look[s] = opt[s]; body.look = look; }  // start its own look from what's showing
+      pushEdit(body).then(() => { if (k === "sync") { if (v) loadShared(applyLook); buildSettings(); } else if (k === "night") buildSettings(); });
+      return;
+    }
+    if (e.target.id === "sSync") {
+      syncOn = e.target.checked; store.set("sync", syncOn);
+      if (syncOn) { lastVer = 0; fetch("api/settings").then(r => r.json()).then(st => st.version ? applyRemote(st) : schedulePush()); }
+      syncNote(); return;
+    }
+    if (e.target.id === "sUnits") { opt.units = e.target.value; save("units"); updatePanel(); return; }
+    if (e.target.id === "sTiles") { opt.tiles = e.target.value; save("tiles"); return; }
+    if (e.target.id === "sStyle") { opt.style = e.target.value; save("style"); return; }
+    if (e.target.id === "sTheme") { opt.theme = e.target.value; save("theme"); applyPalette(); buildSettings(); }
+    else if (e.target.dataset.t) { opt[e.target.dataset.t] = e.target.checked; save(e.target.dataset.t); if (e.target.dataset.t === "paint") { painted.clear(); prevSweep = null; } }
+  });
+  $("settings").addEventListener("click", e => {
+    if (e.target.dataset.c) { openPicker(e.target); return; }
+    if (e.target.dataset.tab) { eTab = e.target.dataset.tab; store.set("etab", eTab); buildSettings(); $("settings").scrollTop = 0; return; }
+    if (e.target.id === "wFrameReset") { const m = { ...FRAME_PX }; Object.assign(wcfg, m); pushEdit(m).then(buildSettings); return; }
+    if (e.target.dataset.fstep) { fStep = +e.target.dataset.fstep; store.set("fstep", fStep); buildSettings(); return; }
+    if (e.target.dataset.fn) {  // nudge a faceplate edge; the wall follows after a short pause
+      const k = e.target.dataset.fn; wcfg[k] = Math.max(0, Math.min(5000, wcfg[k] + fStep * +e.target.dataset.d));
+      $("fn_" + k).textContent = wcfg[k] + " px"; fPend[k] = wcfg[k];
+      clearTimeout(fTimer); fTimer = setTimeout(() => { const b = fPend; fPend = {}; pushEdit(b); }, 250);
+      return;
+    }
+    const lb = e.target.closest("[data-lat]");
+    if (lb) { setLocation(+lb.dataset.lat, +lb.dataset.lon, lb.dataset.name); return; }
+    if (e.target.id === "locGo") { searchLocation(); return; }
+    if (e.target.id === "locMe") { hereLocation(); return; }
+    if (e.target.id === "wTrack" || e.target.id === "wUntrack") {
+      const q = e.target.id === "wTrack" ? $("wTrackIn").value.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "") : "";
+      wcfg.track = q;
+      pushEdit({ track: q }).then(() => buildSettings());
+      return;
+    }
+    if (e.target.id === "wForget") {
+      if (!confirm(`Forget "${editName}"? If that screen is still running it will come back with a copy of your main settings.`)) return;
+      pushEdit({ delete: true }).then(() => { editList = editList.filter(w => w.name !== editName); selectEdit(editList[0] ? editList[0].name : null); });
+      return;
+    }
+    if (e.target.id === "fsLook") {
+      // clean map: navy land / blue water, plane icons only (tags show for the selected or tracked plane), no extra roads or names
+      Object.assign(opt, { style: "clear", tiles: "radar", labels: false, map: false, names: false, arrows: false, fill: false });
+      Object.assign(opt.colors, { aircraft: "#ffd23f", tiles_tint: "#5bb8ec", tiles_tint_amt: 100, tiles_level: 95, tiles_detail: 1,
+        grid: "#39ff7a", sweep: "#39ff7a", wake_front: "#39ff7a", wake_back: "#1d7a3f", wake_opacity: 30, wake_length: 40 });
+      for (const k of ["style", "tiles", "labels", "map", "names", "arrows", "fill", "colors"]) save(k);
+      painted.clear(); applyPalette(); buildSettings();
+      return;
+    }
+    if (e.target.id === "pApply") {
+      const v = $("pSel").value, look = v && presetLook(v);
+      if (!look) { $("pMsg").textContent = "Pick a preset first."; return; }
+      const who = EDIT ? `the wall "${editName}"` : "your main settings";
+      if (!confirm(`Apply preset "${v.slice(2)}" to ${who}? This replaces the current look (theme, map, toggles and colours).`)) return;
+      currentPreset(v); applyPreset(look);
+      return;
+    }
+    if (e.target.id === "pSave") {
+      const name = $("pName").value.trim();
+      if (!name) { $("pMsg").textContent = "Type a name for this preset first."; return; }
+      if (name in BUILTIN_PRESETS) { $("pMsg").textContent = "That name is taken by a built-in preset."; return; }
+      if (presets.some(p => p.name === name) && !confirm(`Replace the saved preset "${name}" with the current look?`)) return;
+      const look = { colors: opt.colors }; for (const k of SYNC_KEYS) look[k] = opt[k];
+      fetch("api/presets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, look }) })
+        .then(r => r.json()).then(l => { if (Array.isArray(l)) { presets = l; currentPreset("u:" + name); fillPresets("u:" + name); $("pName").value = ""; $("pMsg").textContent = `Saved "${name}".`; } else $("pMsg").textContent = l.error || "couldn't save"; })
+        .catch(() => { $("pMsg").textContent = "couldn't reach the server"; });
+      return;
+    }
+    if (e.target.id === "pUpd") {
+      const v = $("pSel").value;
+      if (!v.startsWith("u:")) { $("pMsg").textContent = v ? "Built-in presets can't be changed. Save the current look under a new name instead." : "Pick the saved preset to update first."; return; }
+      const name = v.slice(2);
+      if (!confirm(`Update the preset "${name}" with the current look?`)) return;
+      const look = { colors: opt.colors }; for (const k of SYNC_KEYS) look[k] = opt[k];
+      fetch("api/presets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, look }) })
+        .then(r => r.json()).then(l => { if (Array.isArray(l)) { presets = l; currentPreset(v); fillPresets(v); $("pMsg").textContent = `Updated "${name}".`; } else $("pMsg").textContent = l.error || "couldn't update"; })
+        .catch(() => { $("pMsg").textContent = "couldn't reach the server"; });
+      return;
+    }
+    if (e.target.id === "pDel") {
+      const v = $("pSel").value;
+      if (!v.startsWith("u:")) { $("pMsg").textContent = v ? "Built-in presets can't be deleted." : "Pick a saved preset first."; return; }
+      if (!confirm(`Delete the preset "${v.slice(2)}"?`)) return;
+      fetch("api/presets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: v.slice(2), delete: true }) })
+        .then(r => r.json()).then(l => { if (Array.isArray(l)) { presets = l; fillPresets(); $("pMsg").textContent = "Deleted."; } }).catch(() => {});
+      return;
+    }
+    if (e.target.id === "frSave") {
+      const v = $("frIn").value.trim(), msg = $("frMsg");
+      msg.textContent = "checking token with Flightradar24…";
+      fetch("api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fr24: v }) })
+        .then(r => r.json()).then(k => {
+          if (k.error) { msg.textContent = k.error; return; }
+          $("frIn").value = ""; showKeys(k);
+          if (k.fr24) for (const cs in routes) delete routes[cs];  // look routes up again with live data
+        }).catch(() => { msg.textContent = "couldn't reach the server"; });
+      return;
+    }
+    if (e.target.id === "ckSave") {
+      const v = $("ckIn").value.trim(), msg = $("ckMsg");
+      msg.textContent = "checking key with CARTO…";
+      fetch("api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ carto: v }) })
+        .then(r => r.json()).then(k => {
+          if (k.error) { msg.textContent = k.error; return; }
+          $("ckIn").value = ""; $("ckHint").textContent = k.carto ? "saved " + k.carto_hint : "not set";
+          msg.textContent = k.carto ? "Saved. Pick a CARTO map above." : "Key removed.";
+          for (const key of [...tileImgs.keys()]) if (key.startsWith("carto")) tileImgs.delete(key);
+          tilesVer++;
+        }).catch(() => { msg.textContent = "couldn't reach the server"; });
+      return;
+    }
+    if (e.target.id === "sResetAll") { opt.colors = {}; save("colors"); applyPalette(); buildSettings(); }
+    else if (e.target.dataset.r) { delete opt.colors[e.target.dataset.r]; save("colors"); applyPalette(); buildSettings(); }
+  });
+  // ---------- presets ----------
+  const BUILTIN_PRESETS = {  // units are left out so a preset never flips ft/kt <-> m/km/h
+    "Real radar": { theme: "green", style: "classic", tiles: "off", arrows: false, trails: false, map: false, names: false,
+      labels: false, fill: true, paint: true, sweep: true, colors: {} },  // phosphor scope: blips that glow and fade with the sweep, rings, nothing else
+  };
+  let presets = [];
+  const presetKey = () => "preset." + (EDIT ? "wall:" + editName : "main");
+  const currentPreset = (v) => v === undefined ? store.get(presetKey(), "") : store.set(presetKey(), v);
+  function loadPresets() {
+    fetch("api/presets").then(r => r.json()).then(l => { presets = Array.isArray(l) ? l : []; fillPresets(); }).catch(() => fillPresets());
+  }
+  function fillPresets(keep) {
+    const sel = $("pSel"); if (!sel) return;
+    const opts = Object.keys(BUILTIN_PRESETS).map(n => `<option value="b:${esc(n)}">${esc(n)} (built in)</option>`)
+      .concat(presets.map(p => `<option value="u:${esc(p.name)}">${esc(p.name)}</option>`));
+    sel.innerHTML = `<option value="">choose a preset…</option>` + opts.join("");
+    sel.value = keep || currentPreset() || "";
+    if (sel.selectedIndex < 0) sel.value = "";
+  }
+  function presetLook(v) { return v.startsWith("b:") ? BUILTIN_PRESETS[v.slice(2)] : (presets.find(p => p.name === v.slice(2)) || {}).look; }
+  function applyPreset(look) {
+    for (const k of SYNC_KEYS) if (k in look) opt[k] = look[k];
+    opt.colors = { ...(look.colors || {}) };
+    if (!THEMES[opt.theme]) opt.theme = "green";
+    for (const k of SYNC_KEYS.concat(["colors"])) save(k);
+    painted.clear(); prevSweep = null; applyPalette(); buildSettings();
+  }
+  function showKeys(k) {
+    const c = $("ckHint"); if (c) c.textContent = k.carto ? "saved " + k.carto_hint : "not set";
+    const f = $("frHint"); if (f) f.textContent = k.fr24 ? "saved " + k.fr24_hint : "not set";
+    const m = $("frMsg");
+    if (m && k.fr24) m.textContent = `Live routes on · ${k.fr24_today} of ${k.fr24_cap} lookups today` +
+      (k.fr24_usage ? ` · FR24 says ${k.fr24_usage.credits.toLocaleString()} credits used in ${k.fr24_usage.requests} requests` : "");
+  }
+
+  // ---------- location (server-wide: moves the radar for every screen and terminal) ----------
+  function locStatus() {
+    const el = $("locCur"); if (!el || !data.home) return;
+    const h = data.home, pr = data.map_progress;
+    const st = pr ? `map loading ${pr[0]}/${pr[1]} tiles` : data.map_key ? "map ready" : "map loading…";
+    const txt = `${esc(h.name)} · ${h.lat.toFixed(4)}, ${h.lon.toFixed(4)} · ${st}`;
+    if (el.innerHTML !== txt) el.innerHTML = txt;
+  }
+  const locResults = (html) => { const r = $("locRes"); if (r) r.innerHTML = html; };
+  const resultBtn = (p) => `<button data-lat="${p.lat}" data-lon="${p.lon}" data-name="${esc(p.name)}">${esc(p.name)} <span class="sub">${esc(p.display || "")} · ${(+p.lat).toFixed(4)}, ${(+p.lon).toFixed(4)}</span></button>`;
+  function searchLocation() {
+    const q = $("locQ").value.trim(); if (!q) return;
+    const ll = q.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+    if (ll) { locResults(resultBtn({ lat: +ll[1], lon: +ll[2], name: "Custom", display: "coordinates" })); return; }
+    locResults('<span class="muted">searching…</span>');
+    fetch("api/geocode?q=" + encodeURIComponent(q)).then(r => r.json()).then(list => {
+      if (!Array.isArray(list)) return locResults('<span class="muted">search failed — try coordinates instead</span>');
+      locResults(list.length ? list.map(resultBtn).join("") : '<span class="muted">no matches</span>');
+    }).catch(() => locResults('<span class="muted">search failed</span>'));
+  }
+  function hereLocation() {
+    if (!navigator.geolocation || !isSecureContext) return locResults('<span class="muted">device location needs https (works once this is behind your Cloudflare domain)</span>');
+    locResults('<span class="muted">asking this device…</span>');
+    navigator.geolocation.getCurrentPosition(p => locResults(resultBtn({ lat: p.coords.latitude, lon: p.coords.longitude, name: "HOME", display: "this device" })),
+      e => locResults(`<span class="muted">couldn't get location (${esc(e.message)})</span>`), { timeout: 15000 });
+  }
+  function setLocation(lat, lon, name) {
+    locResults('<span class="muted">moving radar…</span>');
+    fetch("api/location", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lat, lon, name }) })
+      .then(r => r.ok ? r.json() : r.json().then(j => Promise.reject(j.error)))
+      .then(l => locResults(`<span class="muted">radar moved to ${esc(l.name)} for every screen and terminal${l.map_ready ? "" : " · the map downloads in the background (can take a minute)"}</span>`))
+      .catch(e => locResults(`<span class="muted">couldn't set location: ${esc(e)}</span>`));
+  }
+
+  // ---------- colour picker (in-page, always kept on screen) ----------
+  const pk = { el: $("picker"), sv: $("pkSV"), hue: $("pkHue"), key: null, btn: null, h: 0, s: 1, v: 1 };
+  const hsv2rgb = (h, s, v) => { const f = n => { const k = (n + h / 60) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5), f(3), f(1)].map(x => x * 255); };
+  const rgb2hsv = ([r, g, b]) => { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0; if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [(h * 60 + 360) % 360, mx ? d / mx : 0, mx]; };
+  function drawPicker() {
+    const c = pk.sv.getContext("2d"), w = pk.sv.width, hh = pk.sv.height;
+    c.fillStyle = rgbHex(hsv2rgb(pk.h, 1, 1)); c.fillRect(0, 0, w, hh);
+    let g = c.createLinearGradient(0, 0, w, 0); g.addColorStop(0, "#fff"); g.addColorStop(1, "rgba(255,255,255,0)"); c.fillStyle = g; c.fillRect(0, 0, w, hh);
+    g = c.createLinearGradient(0, 0, 0, hh); g.addColorStop(0, "rgba(0,0,0,0)"); g.addColorStop(1, "#000"); c.fillStyle = g; c.fillRect(0, 0, w, hh);
+    c.strokeStyle = pk.v > .5 ? "#000" : "#fff"; c.lineWidth = 2; c.beginPath(); c.arc(pk.s * w, (1 - pk.v) * hh, 6, 0, 7); c.stroke();
+    const hc = pk.hue.getContext("2d"), hg = hc.createLinearGradient(0, 0, pk.hue.width, 0);
+    for (let i = 0; i <= 6; i++) hg.addColorStop(i / 6, rgbHex(hsv2rgb(i * 60 % 360, 1, 1)));
+    hc.fillStyle = hg; hc.fillRect(0, 0, pk.hue.width, pk.hue.height);
+    hc.fillStyle = "#fff"; hc.fillRect(pk.h / 360 * pk.hue.width - 1.5, 0, 3, pk.hue.height);
+    const hex = rgbHex(hsv2rgb(pk.h, pk.s, pk.v));
+    $("pkPrev").style.background = hex;
+    if (document.activeElement !== $("pkHex")) $("pkHex").value = hex;
+    return hex;
+  }
+  function pickerChanged() {
+    const hex = drawPicker();
+    setColor(pk.key, hex);
+    if (pk.btn) { pk.btn.style.background = hex; pk.btn.title = hex; pk.btn.closest(".row").classList.add("custom"); }
+    previews();
+  }
+  function openPicker(btn) {
+    pk.key = btn.dataset.c; pk.btn = btn;
+    [pk.h, pk.s, pk.v] = rgb2hsv(hexRgb(P.raw[pk.key]));
+    pk.el.classList.add("open");
+    const r = btn.getBoundingClientRect(), w = pk.el.offsetWidth, h = pk.el.offsetHeight, m = 8;
+    let left = Math.min(Math.max(m, r.right - w), innerWidth - w - m);
+    let top = r.bottom + 6;
+    if (top + h > innerHeight - m) top = r.top - h - 6;
+    pk.el.style.left = left + "px"; pk.el.style.top = Math.max(m, Math.min(top, innerHeight - h - m)) + "px";
+    drawPicker();
+  }
+  const closePicker = () => { pk.el.classList.remove("open"); pk.key = null; };
+  function drag(canvas, fn) {
+    const go = e => { const r = canvas.getBoundingClientRect(); fn(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))); pickerChanged(); };
+    canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); go(e); });
+    canvas.addEventListener("pointermove", e => { if (canvas.hasPointerCapture(e.pointerId)) go(e); });
+  }
+  drag(pk.sv, (x, y) => { pk.s = x; pk.v = 1 - y; });
+  drag(pk.hue, x => { pk.h = Math.min(359.9, x * 360); });
+  $("pkHex").addEventListener("input", e => {
+    const v = e.target.value.trim().replace(/^#?/, "#");
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) { [pk.h, pk.s, pk.v] = rgb2hsv(hexRgb(v)); pickerChanged(); }
+  });
+  $("pkDone").onclick = closePicker;
+  document.addEventListener("pointerdown", e => { if (pk.key && !pk.el.contains(e.target) && !e.target.dataset.c) closePicker(); });
+  addEventListener("resize", closePicker);
+
+  function toggleSettings(on) {
+    const show = on ?? !document.body.classList.contains("settings");
+    document.body.classList.toggle("settings", show);
+    $("bset").classList.toggle("on", show);
+    if (show) { document.body.classList.remove("kiosk"); buildSettings(); }
+  }
+  function toggle(k) {
+    opt[k] = !opt[k]; save(k);
+    if (k === "paint") { painted.clear(); prevSweep = null; }
+    if (document.body.classList.contains("settings")) buildSettings();
+  }
+
+  // ---------- input ----------
+  $("tbl").addEventListener("click", e => { const tr = e.target.closest("tr"); if (tr) { selected = selected === tr.dataset.hex ? null : tr.dataset.hex; updatePanel(); } });
+  // pinch to zoom (touch) — two pointers on the scope scale the range continuously
+  const touches = new Map();
+  let pinch = null, pinchedAt = 0;
+  const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); };
+  cv.addEventListener("pointerdown", e => {
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (touches.size === 2) { pinch = { d: spread(), range: opt.range }; try { cv.setPointerCapture(e.pointerId); } catch {} }
+  });
+  cv.addEventListener("pointermove", e => {
+    if (!touches.has(e.pointerId)) return;
+    touches.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pinch && touches.size === 2) {  // one zoom step per ~30% of pinch, then start measuring again
+      const d = spread();
+      if (d > pinch.d * 1.3) { zoom(-1); pinch.d = d; } else if (d < pinch.d / 1.3) { zoom(1); pinch.d = d; }
+      pinchedAt = performance.now();
+    }
+  });
+  const lift = e => { touches.delete(e.pointerId); if (touches.size < 2) pinch = null; };
+  ["pointerup", "pointercancel", "pointerleave"].forEach(t => cv.addEventListener(t, lift));
+  cv.addEventListener("click", e => {
+    if (performance.now() - pinchedAt < 400) return;  // the end of a pinch isn't a tap
+    const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 30;
+    for (const h of hitList) { const d = Math.hypot(h.x - mx, h.y - my); if (d < bd) { bd = d; best = h.hex; } }
+    if (WALL) { wallTap(best, mx, my); return; }
+    selected = best; updatePanel();
+  });
+  // ---------- wall: tap a plane -> TRACK / FLIGHT INFO; info opens inside the radar circle ----------
+  let menuHex = null, ovHex = null, ovOpened = 0, menuOpened = 0;
+  function closeMenu() { $("tapMenu").classList.remove("open"); menuHex = null; }
+  function closeOv() { $("fdOv").classList.remove("open"); ovHex = null; fdSig = ""; if (!menuHex) selected = null; }
+  function wallTap(hex, x, y) {
+    if (!hex) { closeMenu(); closeOv(); selected = null; return; }
+    selected = hex; menuHex = hex;
+    const m = $("tapMenu"), sc = $("scope"), tr = trackedAc();
+    m.querySelector('[data-act="track"]').textContent = tr && tr.hex === hex ? "STOP TRACKING" : "TRACK";
+    m.classList.add("open"); menuOpened = Date.now();
+    updatePanel(); placeMenu();
+  }
+  function placeZoom() {  // top-right corner of the info box
+    const z = $("zoomBtns"); if (!WALL || !document.body.classList.contains("info")) return;
+    const r = $("detail").getBoundingClientRect(); if (!r.width) return;
+    $("zLbl").textContent = opt.range + " nm";
+    z.style.left = (r.right - z.offsetWidth - 12) + "px"; z.style.top = (r.top + 10) + "px";
+    const pr = parseFloat(getComputedStyle($("detail")).paddingRight) || 0;  // panel STOP TRACKING floats right: keep it left of the zoom buttons
+    document.body.style.setProperty("--zoomgap", (z.offsetWidth + 12 + 10 - pr - (parseFloat(getComputedStyle($("detail")).borderRightWidth) || 0)) + "px");
+  }
+  $("zoomBtns").addEventListener("click", e => { const d = +e.target.dataset.z; if (d) { zoom(d); placeZoom(); } });
+  function placeMenu() {  // top-right corner of the info box (or near the top of the screen if the box is hidden)
+    const m = $("tapMenu"); if (!m.classList.contains("open")) return;
+    const r = $("detail").getBoundingClientRect(), mw = m.offsetWidth;
+    if (r.width) { const zb = $("zoomBtns").getBoundingClientRect(); m.style.left = ((zb.width ? zb.left - 10 : r.right - 10) - mw) + "px"; m.style.top = (zb.height ? zb.top + (zb.height - m.offsetHeight) / 2 : r.top + 10) + "px"; }  // left of the zoom buttons
+    else { m.style.left = (innerWidth - mw - 12) + "px"; m.style.top = "12px"; }
+  }
+  function trackToggle(hex) {
+    const tr = trackedAc(), q = tr && tr.hex === hex ? "" : hex.toUpperCase();
+    wcfg.track = q;
+    fetch("api/display/" + WALL_NAME, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ track: q }) }).catch(() => {});
+  }
+  function openOv(hex) {
+    ovHex = hex; ovOpened = Date.now(); fdSig = "";
+    const ov = $("fdOv");
+    ov.classList.add("open");
+    renderOv();
+  }
+  function renderOv() {
+    placeZoom();
+    if (menuHex) { if (Date.now() - menuOpened > 20000) { closeMenu(); if (!ovHex) selected = null; } else placeMenu(); }
+    if (!ovHex) return;
+    if (Date.now() - ovOpened > 60000) { closeOv(); return; }  // back to the plain radar after a minute
+    const a = findAc(ovHex), ov = $("fdOv"), g = scopeGeo;
+    if (!a || !g) return;
+    loadRoute(a.flight, a.lat, a.lon, a.track);
+    const rt = routes[a.flight], ok = rt && rt.origin && rt.plausible !== false;
+    const tr = trackedAc();
+    flightCard(ov.querySelector(".fdov-body"), a, ok ? rt : null, tr && tr.hex === a.hex ? trackInfo() : null, !!rt || !a.flight, true);
+    ov.querySelector('[data-act="track"]').textContent = tr && tr.hex === a.hex ? "STOP TRACKING" : "TRACK";
+    // cover the whole radar circle
+    const d = g.R * 2 + 2;
+    ov.style.width = ov.style.height = d + "px"; ov.style.fontSize = Math.max(12, g.R / 13) + "px";  // ~1.5x the earlier size
+    ov.style.left = (g.cx - d / 2) + "px"; ov.style.top = (g.cy - d / 2) + "px";
+  }
+  $("tapMenu").addEventListener("click", e => {
+    const act = e.target.dataset.act, hex = menuHex; if (!act || !hex) return;
+    closeMenu();
+    if (act === "track") { trackToggle(hex); selected = null; }
+    else if (act === "info") openOv(hex);
+  });
+  $("fdOv").addEventListener("click", e => {
+    const act = e.target.dataset.act; if (!act) return;
+    if (act === "track" && ovHex) { trackToggle(ovHex); closeOv(); selected = null; }
+    else if (act === "close") { closeOv(); selected = null; }
+  });
+  const zoom = dir => {  // step to the next standard range from wherever pinch/scroll left it
+    const next = dir > 0 ? RANGES.find(v => v > opt.range + 0.05) ?? 60 : [...RANGES].reverse().find(v => v < opt.range - 0.05) ?? 3;
+    setRange(next);
+    if (WALL && !wLocked.has("range")) {
+      wcfg.range = opt.range;
+      fetch("api/display/" + WALL_NAME, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ range: opt.range }) }).catch(() => {});
+    }
+  };
+  const nextTheme = () => { const n = Object.keys(THEMES); opt.theme = n[(n.indexOf(opt.theme) + 1) % n.length]; save("theme"); applyPalette(); if (document.body.classList.contains("settings")) buildSettings(); };
+  const fullscreen = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
+  $("rminus").onclick = () => zoom(1); $("rplus").onclick = () => zoom(-1);
+  $("bset").onclick = () => toggleSettings(); $("bfs").onclick = fullscreen;
+  let wheelAcc = 0, wheelT = 0;
+  cv.addEventListener("wheel", e => {  // one zoom step per notch-ish of scrolling
+    e.preventDefault();
+    if (performance.now() - wheelT > 400) wheelAcc = 0;
+    wheelT = performance.now(); wheelAcc += e.deltaY;
+    if (Math.abs(wheelAcc) >= 80) { zoom(wheelAcc > 0 ? 1 : -1); wheelAcc = 0; }
+  }, { passive: false });
+  addEventListener("keydown", e => {
+    if (e.target.id === "locQ" && e.key === "Enter") { searchLocation(); return; }
+    if (e.target.id === "wTrackIn" && e.key === "Enter") { $("wTrack").click(); return; }
+    if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const k = e.key;
+    if (k === "-" || k === "_") zoom(1); else if (k === "+" || k === "=") zoom(-1);
+    else if (k === "s") { opt.style = opt.style === "clear" ? "classic" : "clear"; save("style"); if (document.body.classList.contains("settings")) buildSettings(); }
+    else if (k === "b") { opt.tiles = TILES[(TILES.indexOf(opt.tiles) + 1) % TILES.length]; save("tiles"); if (document.body.classList.contains("settings")) buildSettings(); }
+    else if (k === "t") nextTheme(); else if (k === "f") fullscreen(); else if (k === "c") toggleSettings();
+    else if (k === "k") document.body.classList.toggle("kiosk");
+    else if (k === "v") toggle("arrows"); else if (k === "h") toggle("trails"); else if (k === "m") toggle("map");
+    else if (k === "w") toggle("sweep");
+    else if (k === "M") toggle("names"); else if (k === "r") toggle("paint"); else if (k === "l") toggle("labels"); else if (k === "g") toggle("fill");
+    else if (k === "Escape") { if (pk.key) closePicker(); else if (document.body.classList.contains("settings")) toggleSettings(false); else { selected = null; updatePanel(); } }
+  });
+  let idleT; addEventListener("mousemove", () => { document.body.classList.remove("idle"); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add("idle"), 4000); });
+
+  applyPalette(); setRange(opt.range);
+  if (WALL) fetchWall().finally(() => { booted = true; });
+  else if (EDIT) loadEdit();
+  else if (syncOn) fetch("api/settings").then(r => r.json()).then(st => { applyRemote(st); if (!st.version) { booted = true; schedulePush(); } })
+    .catch(() => {}).finally(() => { booted = true; });
+  else booted = true;
+  if (qs.has("settings") || qs.has("pick")) toggleSettings(true);
+  if (qs.has("pick")) { const b = document.querySelector(`[data-c="${CSS.escape(qs.get("pick"))}"]`); if (b) { b.scrollIntoView({ block: "center" }); openPicker(b); } }
+  window.radarState = () => JSON.parse(JSON.stringify({ opt, wcfg, editName, booted, hits: hitList, selected }));  // read-only peek, handy for debugging
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

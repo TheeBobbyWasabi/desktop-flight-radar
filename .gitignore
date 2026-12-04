@@ -1,0 +1,6 @@
+# your settings, API keys, location and map cache: never upload these
+data/
+__pycache__/
+*.pyc
+.env
+docker-compose.yml
