@@ -12,7 +12,7 @@ A small server (Python, in Docker) collects live aircraft positions for your are
 
 ## Features
 
-- Live aircraft from free community ADS-B networks ([adsb.lol](https://adsb.lol), [adsb.fi](https://adsb.fi)). No account or API key needed.
+- Live aircraft from free community ADS-B networks ([adsb.fi](https://adsb.fi), with [adsb.lol](https://adsb.lol) as a backup). No account or API key needed.
 - An info panel for the nearest plane: callsign, aircraft type, registration, operator, altitude, speed, heading, and route when available.
 - Tap a plane to track it, or track any flight by its ticket number (AA5486), callsign or tail number, even far outside your area. The map follows it around.
 - Zoom from 3 to 60 nautical miles.
@@ -68,12 +68,13 @@ The 3D-printable enclosure is in [`enclosure/`](enclosure/). It was designed aro
 
 ## Data sources and credits
 
-- Aircraft positions: [adsb.lol](https://adsb.lol) and [adsb.fi](https://adsb.fi)
+- Aircraft positions: [adsb.fi](https://adsb.fi), with [adsb.lol](https://adsb.lol) as a backup
 - Aircraft and route info: [adsbdb](https://www.adsbdb.com), [VRS standing data](https://github.com/vradarserver/standing-data), and optionally [Flightradar24](https://fr24api.flightradar24.com/)
 - Aircraft photos: [Planespotters.net](https://www.planespotters.net)
 - Maps: [OpenFreeMap](https://openfreemap.org) and [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, [CARTO](https://carto.com/attributions), [Esri](https://www.esri.com), FAA VFR charts
 - Airports: [OurAirports](https://ourairports.com)
 - Place search: [Nominatim](https://nominatim.org)
+- The "radar blue" map and "clear" style were inspired by [FlightScnr](https://github.com/yashmulgaonkar/FlightScnr) by yashmulgaonkar (ideas only, no code copied)
 
 Please respect these services' usage limits. They are free because people run them for the community.
 

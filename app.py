@@ -9,14 +9,14 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-LAT = float(os.environ.get("RADAR_LAT", "39.9612"))
-LON = float(os.environ.get("RADAR_LON", "-82.9988"))
+LAT = float(os.environ.get("RADAR_LAT", "40.7128"))
+LON = float(os.environ.get("RADAR_LON", "-74.0060"))
 RADIUS_NM = int(os.environ.get("RADAR_RADIUS_NM", "60"))
 POLL_S = float(os.environ.get("RADAR_POLL_SECONDS", "3"))
 NAME = os.environ.get("RADAR_NAME", "HOME")
 TRAIL_S = 180
 STALE_S = 60
-UA = {"User-Agent": "homelab-flight-radar/1.0"}
+UA = {"User-Agent": "desktop-flight-radar/1.0"}
 
 
 
