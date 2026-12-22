@@ -14,7 +14,7 @@ A small server (Python, in Docker) collects live aircraft positions for your are
 
 - Live aircraft from free community ADS-B networks ([adsb.lol](https://adsb.lol), [adsb.fi](https://adsb.fi)). No account or API key needed.
 - An info panel for the nearest plane: callsign, aircraft type, registration, operator, altitude, speed, heading, and route when available.
-- Tap a plane to track it. The map follows it around.
+- Tap a plane to track it, or track any flight by its ticket number (AA5486), callsign or tail number, even far outside your area. The map follows it around.
 - Zoom from 3 to 60 nautical miles.
 - A rotating sweep, with an optional "real radar" mode where blips only update when the sweep passes over them.
 - Fully customizable: colours, themes, plane icons or classic blips, map styles (water, roads, satellite, CARTO, FAA VFR sectionals), road detail, plane and label size, heading arrows, trails, metric or aviation units.
