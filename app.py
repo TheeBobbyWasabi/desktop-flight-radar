@@ -1,5 +1,5 @@
 """Flight radar backend: polls a public ADS-B feed and pushes snapshots to browsers over WebSocket."""
-import asyncio, json, math, os, time, logging
+import asyncio, json, math, os, time, logging, uuid
 from collections import deque
 import httpx
 import mapdata
@@ -368,6 +368,7 @@ def start_map_task():
 @app.on_event("startup")
 async def start():
     asyncio.create_task(poller())
+    asyncio.create_task(charge_loop())
     start_map_task()
 
 
@@ -460,6 +461,13 @@ async def ws_endpoint(ws: WebSocket):
                     ws_display[ws] = name
                     display_seen[name] = time.time()
                     await push_display(name)
+                elif m.get("type") == "battery" and isinstance(m.get("display"), str):
+                    lv, ch = m.get("level"), m.get("charging")
+                    if isinstance(lv, (int, float)) and not isinstance(lv, bool) and 0 <= lv <= 100 and isinstance(ch, bool):
+                        name = display_name(m["display"])
+                        battery[name] = {"level": round(lv), "charging": ch, "ts": time.time()}
+                        await charge_check(name)
+                        await push_display(name)
     except WebSocketDisconnect:
         pass
     finally:
@@ -740,7 +748,7 @@ def load_keys():
 async def get_keys():
     keys = load_keys()
     out = {}
-    for name in ("carto", "fr24"):
+    for name in ("carto", "fr24", "govee"):
         k = keys.get(name, "")
         out[name] = bool(k)
         out[name + "_hint"] = ("…" + k[-4:]) if len(k) > 8 else ""
@@ -755,6 +763,17 @@ async def put_keys(req: Request):
     body = await req.json()
     if isinstance(body, dict) and isinstance(body.get("fr24"), str):
         return await put_fr24_key(body["fr24"].strip())
+    if isinstance(body, dict) and isinstance(body.get("govee"), str):
+        key = body["govee"].strip()
+        if key and not re.fullmatch(r"[\w-]{8,100}", key):
+            return JSONResponse({"error": "that doesn't look like a Govee API key"}, status_code=400)
+        if key:  # check it before saving
+            try:
+                await govee_plugs(key)
+            except Exception as e:
+                return JSONResponse({"error": f"Govee didn't accept that key ({str(e)[:80]})"}, status_code=400)
+        save_key("govee", key)
+        return await get_keys()
     if not isinstance(body, dict) or not isinstance(body.get("carto"), str):
         return JSONResponse({"error": "expected {carto: string} or {fr24: string}"}, status_code=400)
     key = body["carto"].strip()
@@ -1179,7 +1198,9 @@ DISPLAY_DEFAULTS = {"range": 25, "clock": True, "night": True, "night_from": 22,
                     "fps": 30, "touch": False, "sync": False, "info": True, "info_below": True, "track": "",
                     # console faceplate in screen pixels (portrait): porthole centre + radius, info slot box
                     "frame": False, "frame_guides": False, **(FRAME_PX := {"fc_x": 800, "fc_y": 808, "fc_r": 798,
-                    "fs_x": 31, "fs_y": 1945, "fs_w": 1538, "fs_h": 601})}
+                    "fs_x": 31, "fs_y": 1945, "fs_w": 1538, "fs_h": 601}),
+                    # charging: a Govee smart plug keeps the tablet's battery between charge_on and charge_off %
+                    "charge": False, "charge_on": 40, "charge_off": 80, "charge_dev": ""}
 FRAME_NUMS = tuple((k, 0, 5000) for k in FRAME_PX)
 OLD_FRAME = {"fc_x": ("scope_x", 1600), "fc_y": ("scope_y", 2560), "fc_r": ("scope_r", 1600),  # old % settings (measured on a 1600x2560 tablet)
              "fs_x": ("slot_x", 1600), "fs_y": ("slot_y", 2560), "fs_w": ("slot_w", 1600), "fs_h": ("slot_h", 2560)}
@@ -1258,7 +1279,17 @@ def clean_display(body, cur):
     for k, lo, hi in FRAME_NUMS:
         if num(body.get(k)):
             out[k] = int(round(max(lo, min(hi, body[k]))))
-    for k in ("clock", "night", "touch", "info", "info_below", "frame", "frame_guides"):
+    if isinstance(body.get("charge_dev"), str):
+        out["charge_dev"] = re.sub(r"[^\w:|.-]", "", body["charge_dev"])[:80]
+    for k, lo, hi in (("charge_on", 5, 90), ("charge_off", 15, 100)):
+        if num(body.get(k)):
+            out[k] = int(max(lo, min(hi, body[k])))
+    if out["charge_off"] < out["charge_on"] + 10:  # keep a gap so the plug doesn't flick on and off
+        if "charge_on" in body:
+            out["charge_off"] = min(100, out["charge_on"] + 10)
+        else:
+            out["charge_on"] = max(5, out["charge_off"] - 10)
+    for k in ("clock", "night", "touch", "info", "info_below", "frame", "frame_guides", "charge"):
         if isinstance(body.get(k), bool):
             out[k] = body[k]
     for k, lo, hi in (("night_from", 0, 23), ("night_to", 0, 23), ("dim", 0, 100), ("fps", 5, 60)):
@@ -1269,7 +1300,8 @@ def clean_display(body, cur):
 
 def display_view(name, d):
     seen = display_seen.get(name)
-    return {"name": name, "settings": d, "seen": seen, "online": name in ws_display.values()}
+    return {"name": name, "settings": d, "seen": seen, "online": name in ws_display.values(),
+            "battery": battery.get(name), "charging_ctl": charge_state.get(name)}
 
 
 @app.get("/api/displays")
@@ -1321,6 +1353,113 @@ async def put_display(name: str, req: Request):
         except Exception:
             clients.discard(ws)
     return JSONResponse(msg)
+
+
+# ---- charging: switch a Govee smart plug on and off from the tablet's battery level
+# The wall page reports its battery over the websocket. Below charge_on % the plug goes on, above charge_off % it goes
+# off, in between it is left alone. If the screen stops reporting, the plug is turned on so the tablet can't run flat.
+GOVEE = "https://openapi.api.govee.com/router/api/v1"
+battery: dict[str, dict] = {}       # display -> {"level": %, "charging": bool, "ts"}
+charge_state: dict[str, dict] = {}  # display -> {"want": bool, "at": ts, "error": str, "msg": str}
+CHARGE_RETRY_S = 300                # re-send a command at most this often if the tablet doesn't follow
+BATTERY_STALE_S = 900               # no report for this long: assume the page died and charge
+
+
+async def govee(method, path, key, body=None):
+    async with httpx.AsyncClient(headers=UA, timeout=10) as c:
+        r = await c.request(method, GOVEE + path, headers={"Govee-API-Key": key}, json=body)
+    try:
+        j = r.json()
+    except ValueError:
+        j = {}
+    if r.status_code != 200 or j.get("code", 200) != 200:
+        raise RuntimeError(j.get("message") or j.get("msg") or f"HTTP {r.status_code}")
+    return j
+
+
+async def govee_plugs(key):
+    j = await govee("GET", "/user/devices", key)
+    return [{"id": f"{d.get('sku')}|{d.get('device')}", "name": d.get("deviceName") or d.get("sku"), "sku": d.get("sku")}
+            for d in j.get("data") or [] if any(c.get("type") == "devices.capabilities.on_off" for c in d.get("capabilities") or [])]
+
+
+async def govee_power(key, dev, on):
+    sku, _, device = dev.partition("|")
+    await govee("POST", "/device/control", key, {"requestId": uuid.uuid4().hex, "payload": {"sku": sku, "device": device,
+                "capability": {"type": "devices.capabilities.on_off", "instance": "powerSwitch", "value": 1 if on else 0}}})
+
+
+async def charge_check(name):
+    cur = load_displays().get(name)
+    key = load_keys().get("govee", "")
+    if not cur or not key:
+        return
+    s = full_display(cur)
+    if not (s["charge"] and s["charge_dev"]):
+        return
+    st = charge_state.setdefault(name, {})
+    now, b = time.time(), battery.get(name)
+    if not b or now - b["ts"] > BATTERY_STALE_S:
+        if st.get("want") is True and not st.get("error"):
+            return  # already switched on to be safe
+        want, charging, why = True, None, "no battery report from the screen, so charging to be safe"
+    elif b["level"] <= s["charge_on"]:
+        want, charging, why = True, b["charging"], f"battery at {b['level']}%"
+    elif b["level"] >= s["charge_off"]:
+        want, charging, why = False, b["charging"], f"battery at {b['level']}%"
+    else:
+        return  # in between: leave the plug as it is
+    if charging == want:
+        return
+    if st.get("want") == want and now - st.get("at", 0) < CHARGE_RETRY_S:
+        return  # just sent this; give the tablet time to notice
+    try:
+        await govee_power(key, s["charge_dev"], want)
+        st.update(want=want, at=now, error="", msg=f"turned the plug {'on' if want else 'off'}: {why}")
+        log.info("charging %s: plug %s (%s)", name, "on" if want else "off", why)
+    except Exception as e:
+        st.update(want=want, at=now, error=str(e)[:120], msg=f"couldn't turn the plug {'on' if want else 'off'}")
+        log.info("charging %s: govee error %s", name, e)
+    await push_display(name)
+
+
+async def charge_loop():
+    while True:
+        await asyncio.sleep(60)
+        for name in list(load_displays()):
+            try:
+                await charge_check(name)
+            except Exception as e:
+                log.info("charging %s: %s", name, e)
+
+
+@app.get("/api/govee/plugs")
+async def govee_plug_list():
+    key = load_keys().get("govee", "")
+    if not key:
+        return JSONResponse({"error": "save a Govee API key first"}, status_code=400)
+    try:
+        return JSONResponse(await govee_plugs(key))
+    except Exception as e:
+        return JSONResponse({"error": f"couldn't get your Govee devices ({str(e)[:80]})"}, status_code=502)
+
+
+@app.post("/api/charge/{name}")
+async def charge_test(name: str, req: Request):
+    """switch this display's plug by hand (the battery rule takes over again at the next threshold)"""
+    name = display_name(name)
+    body = await req.json()
+    key, cur = load_keys().get("govee", ""), load_displays().get(name)
+    dev = full_display(cur)["charge_dev"] if cur else ""
+    if not key or not dev or not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+        return JSONResponse({"error": "pick a plug first"}, status_code=400)
+    try:
+        await govee_power(key, dev, body["on"])
+    except Exception as e:
+        return JSONResponse({"error": f"Govee said: {str(e)[:100]}"}, status_code=502)
+    charge_state.setdefault(name, {}).update(want=body["on"], at=time.time(), error="", msg=f"turned the plug {'on' if body['on'] else 'off'} by hand")
+    await push_display(name)
+    return JSONResponse({"ok": True})
 
 
 @app.get("/tui")

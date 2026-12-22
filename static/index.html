@@ -295,7 +295,8 @@
     : qs.get("wall").toLowerCase().replace(/[^\w-]/g, "").slice(0, 24) || "wall";
   // per-display settings live on the server (editable from any device); URL params on the wall page still win
   const wcfg = { range: 25, clock: true, night: WALL, night_from: 22, night_to: 7, dim: 30, fps: WALL ? 30 : 0, touch: false, sync: false, info: true, info_below: true, track: "",
-    frame: false, frame_guides: false, ...(FRAME_PX = { fc_x: 800, fc_y: 808, fc_r: 798, fs_x: 31, fs_y: 1945, fs_w: 1538, fs_h: 601 }) };
+    frame: false, frame_guides: false, ...(FRAME_PX = { fc_x: 800, fc_y: 808, fc_r: 798, fs_x: 31, fs_y: 1945, fs_w: 1538, fs_h: 601 }),
+    charge: false, charge_on: 40, charge_off: 80, charge_dev: "" };
   var FRAME_PX;  // faceplate defaults: measured on the 1600x2560 MediaPad, in screen pixels
   const FRAME = () => WALL && !!wcfg.frame;
   const fpx = k => wcfg[k] / (window.devicePixelRatio || 1);  // screen pixels -> CSS pixels  // console faceplate: scope and info strip sit in fixed windows, rest stays black
@@ -482,10 +483,26 @@
       st.classList.toggle("err", !!m.error);
       updatePanel();
     };
-    ws.onopen = () => { if (WALL) ws.send(JSON.stringify({ type: "hello", display: WALL_NAME })); };
+    ws.onopen = () => { if (WALL) { ws.send(JSON.stringify({ type: "hello", display: WALL_NAME })); sendBattery(); } };
+    liveWs = ws;
     ws.onclose = () => { $("status").textContent = "RECONNECTING…"; setTimeout(connect, 3000); };
     ws.onerror = () => ws.close();
     setInterval(() => ws.readyState === 1 && ws.send("ping"), 25000);
+  }
+  // wall screens report their battery so the server can switch a smart plug (keeps the battery between two levels)
+  let liveWs = null, batt = null;
+  function sendBattery() {
+    if (!batt || !liveWs || liveWs.readyState !== 1) return;
+    const level = Math.round(batt.level * 100);
+    if (!(level >= 0 && level <= 100)) return;
+    liveWs.send(JSON.stringify({ type: "battery", display: WALL_NAME, level, charging: !!batt.charging }));
+  }
+  if (WALL) {
+    if (navigator.getBattery) navigator.getBattery().then(b => {
+      batt = b; b.addEventListener("levelchange", sendBattery); b.addEventListener("chargingchange", sendBattery); sendBattery();
+    }).catch(() => {});
+    else if (window.fully && fully.getBatteryLevel) batt = { get level() { return fully.getBatteryLevel() / 100; }, get charging() { return fully.isPlugged(); } };  // Fully Kiosk's JavaScript interface
+    setInterval(sendBattery, 60000);
   }
   let mapLoading = false;
   function loadMap(want) {
@@ -1361,10 +1378,25 @@
         <h3>PORTHOLE</h3>${nud("fc_x", "Centre ← →")}${nud("fc_y", "Centre ↑ ↓")}${nud("fc_r", "Radius")}
         <h3>INFO SLOT</h3>${nud("fs_x", "Left edge")}${nud("fs_w", "Width")}${nud("fs_y", "Top edge")}${nud("fs_h", "Height")}
         <div class="row" style="grid-template-columns:1fr;margin-top:8px"><button id="wFrameReset">RESET TO MEASURED SIZES</button></div>` : ""}`,
+      charge: `<h3>CHARGING</h3><div class="muted hint" id="wBatt">${battStatus(w)}</div>
+        <div class="row"><label>Govee API key <span class="mod" id="gvHint">…</span></label><input type="password" id="gvIn" placeholder="paste key" autocomplete="off" style="${inp};width:120px"><button id="gvSave">SAVE</button></div>
+        <div class="muted hint" id="gvMsg">Get one in the Govee Home app: Profile → Settings → Apply for API Key.</div>
+        <div class="toggles" style="grid-template-columns:1fr">${ck("charge", "Switch a Govee plug to look after the battery")}</div>
+        ${d.charge ? `<div class="row"><label>Plug</label><select data-w="charge_dev" id="gvDev"><option value="${esc(d.charge_dev)}">${d.charge_dev ? "loading…" : "choose a plug…"}</option></select><span></span></div>
+        ${sl("charge_on", "Start charging at", 5, 90, 5, "%")}${sl("charge_off", "Stop charging at", 15, 100, 5, "%")}
+        <div class="muted hint" id="wCharge">${chargeStatus(w)}</div>
+        <div class="row" style="grid-template-columns:1fr 1fr"><button data-plug="1">TEST: PLUG ON</button><button data-plug="0">TEST: PLUG OFF</button></div>
+        <div class="muted hint">If the screen stops reporting its battery for 15 minutes, the plug is switched on so the tablet can't run flat.</div>` : ""}`,
       manage: `<h3>THIS DISPLAY</h3><div class="toggles" style="grid-template-columns:1fr">${ck("sync", "Copy the look from the full radar page")}</div>
         <div class="row" style="grid-template-columns:1fr auto"><a href="radar" style="color:var(--fg)">Open the full radar page</a><button id="wForget">FORGET DISPLAY</button></div>`,
     };
   }
+  const battStatus = w => {
+    const b = w.battery;
+    if (!b) return "No battery info from this screen yet. It's sent when the display page is open (needs https or Fully Kiosk's JavaScript interface).";
+    return `Battery ${b.level}% · ${b.charging ? "charging" : "not charging"} · ${new Date(b.ts * 1000).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit" })}`;
+  };
+  const chargeStatus = w => { const c = w.charging_ctl; return !c ? "Waiting for the battery to reach a limit." : (c.error ? "⚠ " + c.msg + ": " + c.error : c.msg[0].toUpperCase() + c.msg.slice(1)) + (c.at ? " at " + new Date(c.at * 1000).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit" }) : ""); };
   const wallStatus = w => w.online ? "● online" : w.seen ? "○ offline · seen " + new Date(w.seen * 1000).toLocaleString([], { hour12: false, month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "○ offline";
   function editMessage(m) {
     const i = editList.findIndex(w => w.name === m.name);
@@ -1372,6 +1404,8 @@
     if (!editName) { selectEdit(m.name); return; }
     if (m.name !== editName) return;
     const st = $("wStat"); if (st) st.textContent = wallStatus(m);
+    const wb = $("wBatt"); if (wb) wb.textContent = battStatus(m);
+    const wc = $("wCharge"); if (wc) wc.textContent = chargeStatus(m);
     if (Date.now() - lastEditPush > 1500) {  // a change made somewhere else (another phone, or this wall's own page)
       applyWall(m.settings);
       if (document.body.classList.contains("settings") && !pk.key && !$("settings").contains(document.activeElement)) buildSettings();
@@ -1447,7 +1481,7 @@
           + `<details class="grp" ${openGroups.has("_presets") ? "open" : ""} data-g="_presets"><summary>SAVE OR CHANGE PRESETS</summary>${presetSave}</details>` : follow,
         colours: own ? `<div class="row" style="grid-template-columns:1fr auto"><span class="muted hint">Tap a group to open it. ↺ puts one colour back to the theme.</span><button id="sResetAll">RESET ALL</button></div>` + colours : follow,
         console: w.frame,
-        setup: w.screen + w.night + `<h3>FLIGHT ROUTES &amp; MAPS</h3>${keys}` + w.manage,
+        setup: w.screen + w.night + w.charge + `<h3>FLIGHT ROUTES &amp; MAPS</h3>${keys}` + w.manage,
       };
       h = w.head + `<div class="etabs">${tabs.map(([k, l]) => `<button data-tab="${k}" class="${k === eTab ? "on" : ""}">${l}</button>`).join("")}</div>`
         + `<div class="epane">${body[eTab]}</div>`;
@@ -1462,7 +1496,8 @@
     $("settings").innerHTML = h;
     $("settings").scrollTop = sc;
     loadPresets();
-    if ($("ckHint")) fetch("api/keys").then(r => r.json()).then(showKeys).catch(() => {});
+    if ($("ckHint") || $("gvHint")) fetch("api/keys").then(r => r.json()).then(showKeys).catch(() => {});
+    if ($("gvDev")) loadPlugs();
     previews();
     syncNote();
     locStatus();
@@ -1490,6 +1525,7 @@
   });
   $("settings").addEventListener("change", e => {
     if (e.target.id === "wName") { selectEdit(e.target.value); return; }
+    if (e.target.dataset.w === "charge_dev") { wcfg.charge_dev = e.target.value; pushEdit({ charge_dev: wcfg.charge_dev }); return; }
     if (e.target.dataset.w === "frame") { wcfg.frame = e.target.checked; pushEdit({ frame: wcfg.frame }).then(buildSettings); return; }
     if (e.target.dataset.w) {
       const t = e.target, k = t.dataset.w, v = t.type === "checkbox" ? t.checked : +t.value;
@@ -1497,7 +1533,7 @@
       if (k === "range") { applyingRemote = true; try { setRange(v); } finally { applyingRemote = false; } }
       const body = { [k]: v };
       if (k === "sync" && !v) { const look = { colors: opt.colors }; for (const s of SYNC_KEYS) look[s] = opt[s]; body.look = look; }  // start its own look from what's showing
-      pushEdit(body).then(() => { if (k === "sync") { if (v) loadShared(applyLook); buildSettings(); } else if (k === "night") buildSettings(); });
+      pushEdit(body).then(() => { if (k === "sync") { if (v) loadShared(applyLook); buildSettings(); } else if (k === "night" || k === "charge" || k === "charge_on" || k === "charge_off") buildSettings(); });
       return;
     }
     if (e.target.id === "sSync") {
@@ -1584,6 +1620,25 @@
         .then(r => r.json()).then(l => { if (Array.isArray(l)) { presets = l; fillPresets(); $("pMsg").textContent = "Deleted."; } }).catch(() => {});
       return;
     }
+    if (e.target.dataset.plug) {
+      const on = e.target.dataset.plug === "1", msg = $("wCharge");
+      msg.textContent = "telling Govee…";
+      fetch("api/charge/" + editName, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on }) })
+        .then(r => r.json()).then(k => { if (k.error) msg.textContent = "⚠ " + k.error; }).catch(() => { msg.textContent = "couldn't reach the server"; });
+      return;
+    }
+    if (e.target.id === "gvSave") {
+      const v = $("gvIn").value.trim(), msg = $("gvMsg");
+      msg.textContent = "checking key with Govee…";
+      fetch("api/keys", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ govee: v }) })
+        .then(r => r.json()).then(k => {
+          if (k.error) { msg.textContent = k.error; return; }
+          $("gvIn").value = ""; showKeys(k);
+          msg.textContent = k.govee ? "Saved. Tick the box below and pick your plug." : "Key removed.";
+          if ($("gvDev")) loadPlugs();
+        }).catch(() => { msg.textContent = "couldn't reach the server"; });
+      return;
+    }
     if (e.target.id === "frSave") {
       const v = $("frIn").value.trim(), msg = $("frMsg");
       msg.textContent = "checking token with Flightradar24…";
@@ -1638,7 +1693,17 @@
     for (const k of SYNC_KEYS.concat(["colors"])) save(k);
     painted.clear(); prevSweep = null; applyPalette(); buildSettings();
   }
+  function loadPlugs() {
+    fetch("api/govee/plugs").then(r => r.json()).then(l => {
+      const sel = $("gvDev"); if (!sel) return;
+      if (!Array.isArray(l)) { sel.innerHTML = `<option value="">${esc(l.error || "couldn't load plugs")}</option>`; return; }
+      sel.innerHTML = `<option value="">choose a plug…</option>` + l.map(p => `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.sku)})</option>`).join("");
+      sel.value = wcfg.charge_dev || "";
+      if (!l.length) sel.innerHTML = `<option value="">no Wi-Fi plugs found on this Govee account</option>`;
+    }).catch(() => {});
+  }
   function showKeys(k) {
+    const g = $("gvHint"); if (g) g.textContent = k.govee ? "saved " + k.govee_hint : "not set";
     const c = $("ckHint"); if (c) c.textContent = k.carto ? "saved " + k.carto_hint : "not set";
     const f = $("frHint"); if (f) f.textContent = k.fr24 ? "saved " + k.fr24_hint : "not set";
     const m = $("frMsg");
