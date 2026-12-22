@@ -22,8 +22,8 @@ UA = {"User-Agent": "homelab-flight-radar/1.0"}
 
 def sources():
     return [
-        ("adsb.lol", f"https://api.adsb.lol/v2/point/{LAT:.4f}/{LON:.4f}/{RADIUS_NM}", "ac"),
         ("adsb.fi", f"https://opendata.adsb.fi/api/v2/lat/{LAT:.4f}/lon/{LON:.4f}/dist/{RADIUS_NM}", "aircraft"),
+        ("adsb.lol", f"https://api.adsb.lol/v2/point/{LAT:.4f}/{LON:.4f}/{RADIUS_NM}", "ac"),  # backup only: 500 requests a day
     ]
 
 FIELDS = ("hex", "flight", "r", "t", "desc", "alt_baro", "alt_geom", "gs", "track", "baro_rate",
@@ -86,6 +86,23 @@ def track_queries():
                    if isinstance(v, dict) and (v.get("track") or "").strip()})
 
 
+# ticket flight number -> callsign prefixes. Regional flights broadcast the regional airline's callsign (AA5486 = JIA5486).
+# SkyWest (SKW) and Republic (RPA) fly for several airlines, so the same number could be another airline's flight: left out.
+AIRLINES = {"AA": "AAL JIA PDT ENY", "DL": "DAL EDV", "UA": "UAL GJS UCA", "AS": "ASA QXE", "WN": "SWA", "B6": "JBU", "NK": "NKS",
+            "F9": "FFT", "G4": "AAY", "HA": "HAL", "SY": "SCX", "MX": "MXY", "XP": "VXP", "AC": "ACA JZA ROU", "WS": "WJA",
+            "PD": "POE", "AM": "AMX", "Y4": "VOI", "CM": "CMP", "AV": "AVA", "LA": "LAN TAM", "BA": "BAW", "VS": "VIR", "EI": "EIN",
+            "AF": "AFR", "KL": "KLM", "LH": "DLH", "LX": "SWR", "OS": "AUA", "SN": "BEL", "IB": "IBE", "TP": "TAP", "AZ": "ITY",
+            "SK": "SAS", "AY": "FIN", "FI": "ICE", "LO": "LOT", "TK": "THY", "FR": "RYR", "U2": "EZY", "EK": "UAE", "QR": "QTR",
+            "EY": "ETD", "SQ": "SIA", "CX": "CPA", "JL": "JAL", "NH": "ANA", "KE": "KAL", "OZ": "AAR", "BR": "EVA", "CI": "CAL",
+            "QF": "QFA", "NZ": "ANZ", "AI": "AIC", "ET": "ETH", "5X": "UPS", "FX": "FDX"}
+
+
+def ticket_callsigns(q):
+    """AA5486 -> [AAL5486, JIA5486, PDT5486, ENY5486]; [] if it isn't a ticket-style flight number"""
+    m = re.fullmatch(r"([A-Z0-9]{2})0*([1-9][0-9]{0,3})", q)
+    return [p + m[2] for p in AIRLINES.get(m[1], "").split()] if m else []
+
+
 def to_ac(a, now):
     ac = {k: a.get(k) for k in FIELDS if a.get(k) is not None}
     ac["hex"] = a["hex"]
@@ -96,43 +113,88 @@ def to_ac(a, now):
     return ac
 
 
+cooldown: dict[str, float] = {}  # source -> time until which we leave it alone (after HTTP 429)
+last_call: dict[str, float] = {}
+MIN_GAP = {"adsb.fi": 1.1}  # adsb.fi allows one request a second
+track_turn = 0
+
+
+def header_num(r, k):
+    try:
+        return float(r.headers.get(k, "").split(",")[0])
+    except ValueError:
+        return None
+
+
+async def feed_get(client, name, url):
+    """GET from a feed: keeps to its request spacing and backs off for as long as it asks after a 429"""
+    wait = last_call.get(name, 0) + MIN_GAP.get(name, 0) - time.time()
+    if wait > 0:
+        await asyncio.sleep(wait)
+    last_call[name] = time.time()
+    r = await client.get(url, timeout=8)
+    if r.status_code == 429:
+        pause = header_num(r, "retry-after")
+        if pause is None and header_num(r, "x-ratelimit-remaining") == 0:
+            pause = header_num(r, "x-ratelimit-reset")  # daily allowance used up
+        pause = max(5, min(86400, 10 if pause is None else pause))
+        cooldown[name] = time.time() + pause
+        log.warning("%s is rate-limiting us; leaving it alone for %d s", name, pause)
+    r.raise_for_status()
+    return r.json()
+
+
+def found_tracked(t, ac, now):
+    t["hex"], t["seen"] = ac["hex"], now
+    tr = track_trails.setdefault(ac["hex"], deque())
+    if not tr or tr[-1][0] < ac["ts"] - 1:
+        tr.append((round(ac["ts"], 1), round(ac["lat"], 5), round(ac["lon"], 5)))
+    while tr and tr[0][0] < now - TRACK_TRAIL_S:
+        tr.popleft()
+    t["ac"] = {**ac, "trail": list(tr)}
+
+
 async def fetch_tracked(client):
+    """followed planes: use the scope's own data when the plane is in range, otherwise look it up (one request per round)"""
+    global track_turn
     qs = track_queries()
     for q in list(tracked):
         if q not in qs:
             tracked.pop(q)
-    base = "https://api.adsb.lol/v2"
+    now, todo = time.time(), []
     for q in qs:
         t = tracked.setdefault(q, {"hex": None, "ac": None, "seen": 0})
-        if t["hex"]:
-            urls = [f"{base}/hex/{t['hex']}"]
-        elif re.fullmatch(r"[0-9A-F]{6}", q):
-            urls = [f"{base}/hex/{q.lower()}", f"{base}/callsign/{q}", f"{base}/reg/{q}"]
+        calls = ticket_callsigns(q) or [q]
+        near = next((a for a in state["aircraft"].values() if a["ts"] > now - 20 and
+                     (a["hex"] == t["hex"] if t["hex"] else a.get("flight", "").upper() in calls or q in (a["hex"].upper(), a.get("r", "").upper()))), None)
+        if near:
+            found_tracked(t, near, now)
+        elif t["hex"]:
+            todo.append((t, "hex", t["hex"]))
         else:
-            urls = [f"{base}/callsign/{q}", f"{base}/reg/{q}"]
-        for u in urls:
-            try:
-                r = await client.get(u, timeout=8)
-                acs = [a for a in (r.json().get("ac") or []) if a.get("lat") is not None and a.get("lon") is not None]
-            except Exception as e:
-                log.info("track %s: %s", u, e)
-                continue
-            if not acs:
-                continue
+            if re.fullmatch(r"[0-9A-F]{6}", q):
+                todo.append((t, "hex", q.lower()))
+            todo += [(t, "callsign", c) for c in calls]
+            if calls == [q]:
+                todo.append((t, "reg", q))
+    if not todo:
+        return
+    track_turn += 1
+    t, kind, val = todo[track_turn % len(todo)]
+    for name, base in (("adsb.fi", "https://opendata.adsb.fi/api/v2"), ("adsb.lol", "https://api.adsb.lol/v2")):
+        if cooldown.get(name, 0) > time.time():
+            continue
+        path = "registration" if kind == "reg" and name == "adsb.fi" else kind
+        try:
+            j = await feed_get(client, name, f"{base}/{path}/{val}")
+        except Exception as e:
+            log.info("track %s %s on %s: %s", kind, val, name, e)
+            continue
+        acs = [a for a in (j.get("ac") or []) if a.get("lat") is not None and a.get("lon") is not None]
+        if acs:
             now = time.time()
-            ac = to_ac(acs[0], now)
-            t["hex"], t["seen"] = ac["hex"], now
-            tr = track_trails.setdefault(ac["hex"], deque())
-            if not tr or tr[-1][0] < ac["ts"] - 1:
-                tr.append((round(ac["ts"], 1), round(ac["lat"], 5), round(ac["lon"], 5)))
-            while tr and tr[0][0] < now - TRACK_TRAIL_S:
-                tr.popleft()
-            ac["trail"] = list(tr)
-            t["ac"] = ac
-            break
-
-
-cooldown: dict[str, float] = {}  # source -> time until which we leave it alone (after HTTP 429)
+            found_tracked(t, to_ac(acs[0], now), now)
+        return
 
 
 async def fetch(client):
@@ -141,11 +203,7 @@ async def fetch(client):
         if cooldown.get(name, 0) > time.time():
             continue
         try:
-            r = await client.get(url, timeout=8)
-            if r.status_code == 429:
-                cooldown[name] = time.time() + 60
-            r.raise_for_status()
-            return name, r.json().get(key) or []
+            return name, (await feed_get(client, name, url)).get(key) or []
         except Exception as e:  # try next source
             last = f"{name}: {e}"
     raise RuntimeError(last or "all feeds are rate-limiting us; retrying shortly")
@@ -525,13 +583,22 @@ def current_leg(points):
     return points[start:]
 
 
+trace_pause = 0.0  # adsb.lol refuses trace downloads at times: stop asking for an hour
+
+
 async def fetch_track(hx):
+    global trace_pause
+    if time.time() < trace_pause:
+        return []
     base = f"https://adsb.lol/data/traces/{hx[-2:]}/trace_%s_{hx}.json"
     pts = {}
     async with httpx.AsyncClient(headers={**UA, "Referer": "https://adsb.lol/"}, timeout=10, follow_redirects=True) as c:
         for kind in ("full", "recent"):
             try:
                 r = await c.get(base % kind)
+                if r.status_code in (403, 429):
+                    trace_pause = time.time() + 3600
+                    break
                 if r.status_code != 200:
                     continue
                 j = r.json()

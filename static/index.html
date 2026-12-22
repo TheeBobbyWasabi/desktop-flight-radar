@@ -1143,10 +1143,12 @@
     // "nearest" means nearest in the air; planes on the ground still show on the scope and in the list
     const air = rows.find(r => alt(r.a) !== "GND");
     const ti = trackInfo();
+    const tm = $("wTrackMsg"), tq = String(wcfg.track || "").toUpperCase(), tt = tq && data.tracked && data.tracked[tq];
+    if (tm && tt) tm.textContent = tt.ac ? `Following ${tq}${tt.ac.flight && tt.ac.flight !== tq ? " (broadcasting as " + tt.ac.flight + ")" : ""}.` : `Looking for ${tq}… not found yet. It has to be in the air.`;
     const tapped = selected ? findAc(selected) : null;
     const focus = tapped || (ti && ti.ac ? ti.ac : air && air.a);
     const det = $("detail");
-    if (ti && !ti.ac) det.innerHTML = `<h2>${esc(trackQ())}<button class="stopTrack" style="float:right;font-size:.42em;padding:.35em .8em;margin-top:.35em;letter-spacing:.1em">STOP TRACKING</button></h2><div class="route muted">TRACKING</div>
+    if (ti && !ti.ac) det.innerHTML = `<h2>${esc(trackQ())}<button class="stopTrack" style="float:right;font-size:.42em;padding:.35em .8em;margin-top:.35em;letter-spacing:.1em">STOP TRACKING</button></h2><div class="route muted">SEARCHING</div>
       <div class="muted sub">${ti.searching ? "looking for it… (it has to be in the air and broadcasting)" : "not found right now"}</div>`;
     else if (!focus) det.innerHTML = `<span class="muted">${rows.length ? "NOTHING IN THE AIR NEARBY" : "NO TARGETS IN RANGE"}</span>`;
     else {
@@ -1344,9 +1346,9 @@
       head: `<div class="ehead">${editList.length > 1 ? `<select id="wName">${editList.map(x => `<option ${x.name === editName ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>` : `<b>${esc(editName.toUpperCase())}</b>`}
         <span id="wStat" class="muted">${wallStatus(w)}</span></div>`,
       track: `<h3>TRACK A PLANE</h3><div class="row" style="grid-template-columns:1fr auto auto">
-        <input type="text" id="wTrackIn" value="${esc(d.track || "")}" placeholder="DAL707, N824MD…" maxlength="10" autocomplete="off" spellcheck="false" style="${inp};text-transform:uppercase">
+        <input type="text" id="wTrackIn" value="${esc(d.track || "")}" placeholder="AA5486, N824MD…" maxlength="10" autocomplete="off" spellcheck="false" style="${inp};text-transform:uppercase">
         <button id="wTrack">TRACK</button><button id="wUntrack" ${d.track ? "" : "disabled"}>STOP</button></div>
-        <div class="muted hint" id="wTrackMsg">${d.track ? "Following " + esc(d.track) + "." : "Callsign, tail number or hex code."}</div>`,
+        <div class="muted hint" id="wTrackMsg">${d.track ? "Looking for " + esc(d.track) + "…" : "Flight number (AA5486), callsign, tail number or hex code."}</div>`,
       range: `<h3>VIEW</h3>${sl("range", "Range", 2, 60, 1, " nm")}`,
       screen: `<h3>SCREEN</h3><div class="toggles">${ck("info", "Info panel")}${ck("info_below", "Info below the radar")}${ck("clock", "Clock in radar")}${ck("touch", "Allow touch")}</div>
         ${sl("fps", "Frame rate", 5, 60, 5, " fps")}`,
