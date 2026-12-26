@@ -58,6 +58,10 @@ git pull
 docker compose up -d --build
 ```
 
+## Your own ADS-B receiver (optional)
+
+If you run a receiver with readsb or tar1090, the radar can combine it with the online sources. Set `RADAR_LOCAL_URL` in `docker-compose.yml` to its `aircraft.json`, for example `http://YOUR-RECEIVER/data/aircraft.json`, then run `docker compose up -d`. The server must be able to reach that address. When both see the same plane, the newest position is shown, and if one source is down the other keeps working.
+
 ## Security
 
 There is no login. Anyone who can reach the server can change its settings and see your API keys' status (the keys themselves are never sent to the browser). Keep it on your home network. If you want to reach it from outside, put it behind something that adds a login, such as Cloudflare Access or a VPN.

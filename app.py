@@ -14,6 +14,7 @@ LON = float(os.environ.get("RADAR_LON", "-74.0060"))
 RADIUS_NM = int(os.environ.get("RADAR_RADIUS_NM", "60"))
 POLL_S = float(os.environ.get("RADAR_POLL_SECONDS", "3"))
 NAME = os.environ.get("RADAR_NAME", "HOME")
+LOCAL_URL = os.environ.get("RADAR_LOCAL_URL", "").strip()  # aircraft.json of your own ADS-B receiver (readsb, tar1090)
 TRAIL_S = 180
 STALE_S = 60
 UA = {"User-Agent": "desktop-flight-radar/1.0"}
@@ -209,8 +210,42 @@ async def fetch(client):
     raise RuntimeError(last or "all feeds are rate-limiting us; retrying shortly")
 
 
+async def fetch_online(client):
+    src, raw = await fetch(client)
+    now = time.time()
+    return src, [to_ac(a, now) for a in raw if a.get("lat") is not None and a.get("lon") is not None]
+
+
+local_file = {"now": None, "at": 0}  # the receiver file's own clock, and when we last saw it change
+
+
+async def fetch_local(client):
+    """aircraft in range from your own receiver"""
+    try:
+        r = await client.get(LOCAL_URL, timeout=3)
+        r.raise_for_status()
+        j, now = r.json(), time.time()
+        if j["now"] != local_file["now"]:
+            local_file.update(now=j["now"], at=now)
+        elif now - local_file["at"] > 30:
+            raise RuntimeError("data has stopped updating")
+        # ages count from when the file last changed, so a frozen file can't make old positions look new
+        acs = [to_ac({"baro_rate": a.get("geom_rate"), **a}, local_file["at"]) for a in j["aircraft"]
+               if a.get("lat") is not None and a.get("lon") is not None]
+        return "receiver", [ac for ac in acs if ac["ts"] > now - STALE_S and ac["dist"] <= RADIUS_NM]
+    except Exception as e:
+        raise RuntimeError(f"receiver: {str(e) or type(e).__name__}")
+
+
+def newest(a, b):
+    """the record with the newer position, with identity details it lacks filled in from the other"""
+    new, old = (b, a) if b["ts"] > a["ts"] else (a, b)
+    return {**new, **{k: old[k] for k in ("flight", "r", "t", "desc", "ownOp", "dbFlags", "category", "squawk")
+                      if old.get(k) and not new.get(k)}}
+
+
 async def poller():
-    n = 0
+    n, noted = 0, ""
     async with httpx.AsyncClient(headers=UA) as client:
         while True:
             t0 = time.time()
@@ -222,27 +257,30 @@ async def poller():
                     log.info("tracking: %s", e)
             try:
                 where = (LAT, LON)
-                src, raw = await fetch(client)
+                got = await asyncio.gather(fetch_online(client), *([fetch_local(client)] if LOCAL_URL else []), return_exceptions=True)
                 if where != (LAT, LON):
                     continue  # location changed mid-fetch; drop the stale batch
+                ok = [g for g in got if not isinstance(g, BaseException)]
+                failed = "; ".join(str(g) for g in got if isinstance(g, BaseException))
+                if not ok:
+                    raise RuntimeError(failed)
+                if failed != noted:
+                    noted = failed
+                    log.warning("one source down: %s", failed) if failed else log.info("all sources back")
                 now = time.time()
                 seen = {}
-                for a in raw:
-                    if a.get("lat") is None or a.get("lon") is None:
-                        continue
-                    ac = {k: a.get(k) for k in FIELDS if a.get(k) is not None}
-                    ac["hex"] = a["hex"]
-                    if "flight" in ac:
-                        ac["flight"] = ac["flight"].strip()
-                    ac["ts"] = now - float(a.get("seen_pos") or 0)
-                    ac["dist"], ac["bearing"] = dist_bearing(ac["lat"], ac["lon"])
+                for ac in (ac for _, acs in ok for ac in acs):
+                    h = ac["hex"] = ac["hex"].lower()
+                    seen[h] = newest(seen[h], ac) if h in seen else ac
+                for h, ac in seen.items():
+                    if LOCAL_URL and h in state["aircraft"]:  # sources take turns being ahead: never step back
+                        ac = seen[h] = newest(state["aircraft"][h], ac)
                     tr = trails.setdefault(ac["hex"], deque())
                     if not tr or tr[-1][0] < ac["ts"] - 1:
                         tr.append((round(ac["ts"], 1), round(ac["lat"], 5), round(ac["lon"], 5)))
                     while tr and tr[0][0] < now - TRAIL_S:
                         tr.popleft()
                     ac["trail"] = list(tr)
-                    seen[ac["hex"]] = ac
                 # keep briefly-missing aircraft for a bit so blips don't flicker
                 for h, old in state["aircraft"].items():
                     if h not in seen and old["ts"] > now - STALE_S:
@@ -250,7 +288,7 @@ async def poller():
                 for h in list(trails):
                     if h not in seen:
                         del trails[h]
-                state.update(aircraft=seen, source=src, updated=now, error=None)
+                state.update(aircraft=seen, source=" + ".join(s for s, _ in ok), updated=now, error=None)
             except Exception as e:
                 state["error"] = str(e)
                 log.warning("fetch failed: %s", e)
