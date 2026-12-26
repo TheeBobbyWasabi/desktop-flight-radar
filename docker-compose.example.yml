@@ -13,5 +13,7 @@ services:
       - RADAR_NAME=HOME
       - RADAR_RADIUS_NM=60           # how far out to fetch aircraft
       - RADAR_POLL_SECONDS=3
+      # Optional: also show aircraft from your own ADS-B receiver (readsb or tar1090).
+      # - RADAR_LOCAL_URL=http://YOUR-RECEIVER/data/aircraft.json
     volumes:
       - ./data:/data                 # settings, keys and map cache live here
